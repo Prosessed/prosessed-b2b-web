@@ -124,7 +124,6 @@ export default function MyInvoiceDetailPage() {
     setPdfLoading("view")
     try {
       const { blob } = await fetchSalesInvoicePdfBlob({
-        sid: user.sid,
         docname: String(invoiceNumber || id),
         printFormat: resolvedPrintFormat,
       })
@@ -144,7 +143,6 @@ export default function MyInvoiceDetailPage() {
     setPdfLoading("download")
     try {
       const { blob, filename } = await fetchSalesInvoicePdfBlob({
-        sid: user.sid,
         docname: String(invoiceNumber || id),
         printFormat: resolvedPrintFormat,
       })

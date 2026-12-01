@@ -31,14 +31,6 @@ export const endpoints = {
     remove: `${API_BASE_URL}/cart/remove`,
   },
 
-  // Auth
-  auth: {
-    login: `${API_BASE_URL}/auth/login`,
-    logout: `${API_BASE_URL}/auth/logout`,
-    register: `${API_BASE_URL}/auth/register`,
-    profile: `${API_BASE_URL}/auth/profile`,
-  },
-
   // Statements
   statements: {
     getUrl: `${API_BASE_URL}/api/method/prosessed_orderit.orderit.get_customer_statement_url`,

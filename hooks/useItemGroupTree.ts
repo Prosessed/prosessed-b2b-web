@@ -27,11 +27,6 @@ export function useItemGroupTree(includeDisabled = false) {
         `/api/method/prosessed_orderit.orderit.get_complete_item_group_tree?include_disabled=${includeDisabled}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         },
       )
       

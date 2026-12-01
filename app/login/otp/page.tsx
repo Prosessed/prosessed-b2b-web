@@ -8,9 +8,7 @@ import { Input } from "@/components/ui/input"
 import { CardContent } from "@/components/ui/card"
 import { Loader2, ArrowLeft, Mail, Building2 } from "lucide-react"
 import { apiClient, ApiError } from "@/lib/api/client"
-import { setAuthCookie } from "@/lib/auth/actions"
 import { useAuth } from "@/lib/auth/context"
-import { mapLoginResponseToAuthUser } from "@/lib/auth/utils"
 import type { Company } from "@/lib/auth/types"
 
 const LOGIN_EMAIL_KEY = "login_email"
@@ -57,10 +55,13 @@ export default function LoginOtpPage() {
     setSuccessMessage("")
     setIsLoading(true)
     try {
-      const response = await apiClient.loginWithOtp(email, trimmedOtp, company.company_url)
-      const user = mapLoginResponseToAuthUser(response, company)
+      const user = await apiClient.loginWithOtp(
+        email,
+        trimmedOtp,
+        company.company_url,
+        company.company_name
+      )
       login(user)
-      await setAuthCookie(user)
       sessionStorage.removeItem(LOGIN_EMAIL_KEY)
       sessionStorage.removeItem(LOGIN_COMPANY_KEY)
       router.push("/")
@@ -95,7 +96,8 @@ export default function LoginOtpPage() {
   }
 
   const handleBack = () => {
-    router.push("/login/password")
+    sessionStorage.setItem("login_resume_password", "1")
+    router.push("/login")
   }
 
   if (!ready || !company) {
@@ -210,7 +212,7 @@ export default function LoginOtpPage() {
                 disabled={isLoading}
               >
                 <ArrowLeft className="mr-2 h-4 w-4" />
-                Back to password
+                Back to sign in
               </Button>
             </CardContent>
           </form>

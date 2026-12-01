@@ -1,6 +1,4 @@
-
-
-import type { Company, LoginResponse } from "../auth/types"
+import type { AuthUser, Company } from "../auth/types"
 import { assertAllowedProsessedOrigin, isAllowedProsessedOrigin } from "../utils/tenant-url"
 
 /* ============================================================
@@ -11,16 +9,6 @@ const DEFAULT_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL || "https://internal.prosessed.com"
 
 let currentBaseUrl = ""
-
-/* ============================================================
-   TYPES
-============================================================ */
-
-interface AuthCredentials {
-  apiKey?: string | null
-  apiSecret?: string | null
-  sid?: string | null
-}
 
 export interface B2bRegistrationPayload {
   company_name: string
@@ -37,36 +25,12 @@ export interface B2bRegistrationPayload {
   pincode: string
 }
 
-/* ============================================================
-   AUTH HELPERS (TOKEN ONLY)
-============================================================ */
-
-const getAuthFromStorage = (): AuthCredentials => {
-  if (typeof window === "undefined") return {}
-
-  try {
-    const rawUser = localStorage.getItem("prosessed_auth")
-    if (!rawUser) return {}
-
-    const parsedUser = JSON.parse(rawUser)
-
-    // Only use sid when the client-side session is still valid.
-    const rawSession = localStorage.getItem("prosessed_session")
-    if (rawSession) {
-      const session = JSON.parse(rawSession)
-      if (typeof session?.sid === "string" && typeof parsedUser?.sid === "string") {
-        if (session.sid !== parsedUser.sid) return {}
-      }
-    }
-
-    return {
-      apiKey: parsedUser?.apiKey ?? null,
-      apiSecret: parsedUser?.apiSecret ?? null,
-      sid: parsedUser?.sid ?? null,
-    }
-  } catch {
-    return {}
-  }
+type RequestOptions = RequestInit & {
+  /**
+   * When true, do not send the session cookie auth header via the proxy.
+   * Used for pre-login calls (OTP request, company details, etc.).
+   */
+  anonymous?: boolean
 }
 
 /* ============================================================
@@ -83,36 +47,15 @@ export const getApiBaseUrl = () => {
 }
 
 /**
- * Use same-origin /api/proxy when the browser cannot call the tenant directly.
- * Most ERP hosts do not send CORS for portal origins (e.g. devb2b.prosessed.com
- * → stage.prosessed.com), which surfaces as "Failed to fetch".
+ * All tenant API traffic goes through the same-origin proxy so the HttpOnly
+ * session cookie can be attached server-side. Direct browser→tenant calls
+ * cannot read that cookie.
  */
-const needsApiProxy = (targetOrigin: string): boolean => {
-  if (typeof window === "undefined") return false
-  const host = window.location.hostname.toLowerCase()
-  // plain localhost and tenant previews like devb2b.localhost / store.localhost
-  if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".localhost")) {
-    return true
-  }
-  if (
-    host.endsWith(".ngrok-free.dev") ||
-    host.endsWith(".ngrok-free.app") ||
-    host.endsWith(".ngrok.io") ||
-    host.endsWith(".loca.lt")
-  ) {
-    return true
-  }
-  if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) return true
-
-  // Cross-origin Prosessed tenant (portal host ≠ company API host)
-  try {
-    return new URL(targetOrigin).origin !== window.location.origin
-  } catch {
-    return true
-  }
-}
-
-const proxyAwareFetch = (absoluteUrl: string, init?: RequestInit): Promise<Response> => {
+const proxyFetch = (
+  absoluteUrl: string,
+  init: RequestInit | undefined,
+  anonymous: boolean
+): Promise<Response> => {
   let parsed: URL
   try {
     parsed = new URL(absoluteUrl)
@@ -124,16 +67,22 @@ const proxyAwareFetch = (absoluteUrl: string, init?: RequestInit): Promise<Respo
     return Promise.reject(new Error("Company URL is not an allowed Prosessed host"))
   }
 
-  if (!needsApiProxy(parsed.origin)) {
-    return fetch(absoluteUrl, init)
-  }
-
   const headers = new Headers(init?.headers)
-  headers.set("x-proxy-origin", parsed.origin)
+  // Never let the browser set Authorization — the proxy owns credentials.
+  headers.delete("Authorization")
+
+  if (anonymous) {
+    headers.set("x-proxy-origin", parsed.origin)
+    headers.delete("x-proxy-session")
+  } else {
+    headers.set("x-proxy-session", "1")
+    headers.delete("x-proxy-origin")
+  }
 
   return fetch(`/api/proxy${parsed.pathname}${parsed.search}`, {
     ...init,
     headers,
+    credentials: "same-origin",
   }).catch((err: unknown) => {
     const detail = err instanceof Error ? err.message : "network error"
     if (detail === "Failed to fetch" || /fetch/i.test(detail)) {
@@ -178,12 +127,7 @@ const sanitizeHeaders = (headers?: HeadersInit) => {
   if (!headers) return headers
   const h = new Headers(headers)
   if (h.has("Authorization")) {
-    const value = h.get("Authorization") || ""
-    if (value.toLowerCase().startsWith("bearer")) {
-      h.set("Authorization", "Bearer ***")
-    } else {
-      h.set("Authorization", "token ***:***")
-    }
+    h.set("Authorization", "Bearer ***")
   }
   return Object.fromEntries(h.entries())
 }
@@ -238,15 +182,7 @@ const companySlug = (companyUrl: string): string => {
 
 /**
  * The same email/mobile number can be linked to unrelated companies across
- * tenants (e.g. an internal user with access to Joyco, Oasis, Desitouch...).
- * A customer logging in from a company's own branded portal domain
- * (store.oasisfoods.com.au) should only see that company, not the full list.
- *
- * There's no explicit "portal domain" field on the company record to match
- * against, so we match by substring: does the company's slug (from its
- * company_url) appear in the current browser hostname? If nothing matches —
- * e.g. the generic un-branded portal domain, or local/dev testing — fall
- * back to the unfiltered list rather than risk locking someone out.
+ * tenants. On a branded portal host, only show matching companies.
  */
 const filterCompaniesByCurrentDomain = (companies: Company[]): Company[] => {
   if (typeof window === "undefined" || companies.length <= 1) return companies
@@ -258,6 +194,39 @@ const filterCompaniesByCurrentDomain = (companies: Company[]): Company[] => {
   })
 
   return matches.length > 0 ? matches : companies
+}
+
+const parseErrorMessage = (data: any, fallback: string): string => {
+  if (typeof data?.message === "string" && data.message.trim()) return data.message
+  if (typeof data?.message?.message === "string" && data.message.message.trim()) {
+    return data.message.message
+  }
+  return fallback
+}
+
+const postAuthLogin = async (body: Record<string, unknown>): Promise<AuthUser> => {
+  const response = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+  })
+
+  let data: { user?: AuthUser; message?: string } = {}
+  try {
+    data = await response.json()
+  } catch {
+    data = {}
+  }
+
+  if (!response.ok || !data.user) {
+    throw new ApiError(
+      response.status || 401,
+      typeof data.message === "string" ? data.message : "Authentication failed"
+    )
+  }
+
+  return data.user
 }
 
 /* ============================================================
@@ -323,32 +292,23 @@ export const apiClient = {
     )
   },
 
-  /* ------------------ Login (Custom API) ------------------ */
+  /* ------------------ Login (sets HttpOnly session cookie server-side) ------------------ */
   async login(
     email: string,
     password: string,
-    companyUrl: string
-  ): Promise<LoginResponse> {
+    companyUrl: string,
+    companyName?: string
+  ): Promise<AuthUser> {
     setApiBaseUrl(companyUrl)
-
-    const data = await this.request<LoginResponse>(
-      "/api/method/prosessed_orderit.api.login",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          usr: email,
-          pwd: password,
-          platform: "web",
-        }),
-        auth: {}, // no token for login
-      }
-    )
-
-    if (data.message.success_key !== 1) {
-      throw new ApiError(401, data.message.message || "Authentication failed")
-    }
-
-    return data
+    const user = await postAuthLogin({
+      method: "password",
+      email,
+      password,
+      companyUrl,
+      companyName,
+    })
+    setApiBaseUrl(user.companyUrl)
+    return user
   },
 
   /* ------------------ OTP Login ------------------ */
@@ -359,7 +319,7 @@ export const apiClient = {
       {
         method: "POST",
         body: JSON.stringify({ email }),
-        auth: {},
+        anonymous: true,
       }
     )
     const success = data?.success ?? true
@@ -375,7 +335,7 @@ export const apiClient = {
       {
         method: "POST",
         body: JSON.stringify({ email }),
-        auth: {},
+        anonymous: true,
       }
     )
     const success = data?.success ?? true
@@ -387,38 +347,31 @@ export const apiClient = {
   async loginWithOtp(
     email: string,
     otpCode: string,
-    companyUrl: string
-  ): Promise<LoginResponse> {
+    companyUrl: string,
+    companyName?: string
+  ): Promise<AuthUser> {
     setApiBaseUrl(companyUrl)
-    const data = await this.request<LoginResponse>(
-      "/api/method/prosessed_orderit.auth.verify_otp_and_login",
-      {
-        method: "POST",
-        body: JSON.stringify({ email, otp_code: otpCode }),
-        auth: {},
-      }
-    )
-    if (data.message.success_key !== 1) {
-      throw new ApiError(401, data.message.message || "Authentication failed")
-    }
-    return data
+    const user = await postAuthLogin({
+      method: "otp",
+      email,
+      otp: otpCode,
+      companyUrl,
+      companyName,
+    })
+    setApiBaseUrl(user.companyUrl)
+    return user
   },
 
   /* ------------------ Mobile OTP Login ------------------ */
   async requestMobileOtp(mobileNumber: string, companyUrl: string): Promise<{ success: boolean; message: string }> {
     setApiBaseUrl(companyUrl)
-    // prosessed_orderit.api.get_otp returns a Frappe-wrapped payload:
-    // { message: { success: boolean, channel, status, message } }
     const data = await this.request<{
       message?: { success?: boolean; message?: string }
-    }>(
-      "/api/method/prosessed_orderit.api.get_otp",
-      {
-        method: "POST",
-        body: JSON.stringify({ mobile_number: mobileNumber }),
-        auth: {},
-      }
-    )
+    }>("/api/method/prosessed_orderit.api.get_otp", {
+      method: "POST",
+      body: JSON.stringify({ mobile_number: mobileNumber }),
+      anonymous: true,
+    })
     const success = data?.message?.success ?? false
     const message =
       typeof data?.message?.message === "string"
@@ -433,21 +386,19 @@ export const apiClient = {
   async loginWithMobileOtp(
     mobileNumber: string,
     otp: string,
-    companyUrl: string
-  ): Promise<LoginResponse> {
+    companyUrl: string,
+    companyName?: string
+  ): Promise<AuthUser> {
     setApiBaseUrl(companyUrl)
-    const data = await this.request<LoginResponse>(
-      "/api/method/prosessed_orderit.api.login",
-      {
-        method: "POST",
-        body: JSON.stringify({ mobile_number: mobileNumber, otp, platform: "web" }),
-        auth: {},
-      }
-    )
-    if (data.message.success_key !== 1) {
-      throw new ApiError(401, data.message.message || "Authentication failed")
-    }
-    return data
+    const user = await postAuthLogin({
+      method: "mobile-otp",
+      mobile: mobileNumber,
+      otp,
+      companyUrl,
+      companyName,
+    })
+    setApiBaseUrl(user.companyUrl)
+    return user
   },
 
   /* ------------------ Company details (branding) ------------------ */
@@ -464,7 +415,7 @@ export const apiClient = {
       message?: Record<string, string>
     }>("/api/method/prosessed_orderit.api.get_company_details", {
       method: "GET",
-      auth: {},
+      anonymous: true,
     })
     const msg = data?.message ?? (data as Record<string, string>)
     return {
@@ -479,12 +430,9 @@ export const apiClient = {
   },
 
   /* ------------------ Generic Request ------------------ */
-  async request<T>(
-    endpoint: string,
-    options: RequestInit & { auth?: AuthCredentials } = {}
-  ): Promise<T> {
+  async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
     const baseUrl = getApiBaseUrl()
-    const auth = options.auth ?? getAuthFromStorage()
+    const anonymous = Boolean(options.anonymous)
     const url = `${baseUrl}${endpoint}`
     const method = options.method || "GET"
 
@@ -500,19 +448,8 @@ export const apiClient = {
     if (options.headers) {
       new Headers(options.headers).forEach((v, k) => headers.set(k, v))
     }
-    // Never set Content-Type manually for FormData; browser must add the boundary.
     if (isFormDataBody) {
       headers.delete("Content-Type")
-    }
-
-    const sid = typeof auth.sid === "string" ? auth.sid.trim() : ""
-    const useBearerAuth = sid.length > 0
-    const useTokenAuth = auth.apiKey && auth.apiSecret
-
-    if (useBearerAuth) {
-      headers.set("Authorization", `Bearer ${sid}`)
-    } else if (useTokenAuth) {
-      headers.set("Authorization", `token ${auth.apiKey}:${auth.apiSecret}`)
     }
 
     apiLogger.request(method, url, headers, options.body)
@@ -520,13 +457,16 @@ export const apiClient = {
     const start = performance.now()
 
     try {
-      const response = await proxyAwareFetch(url, {
-        method,
-        headers,
-        body: options.body,
-        signal: options.signal,
-        credentials: "omit", // 🔥 Always omit to avoid CSRF/session
-      })
+      const response = await proxyFetch(
+        url,
+        {
+          method,
+          headers,
+          body: options.body,
+          signal: options.signal,
+        },
+        anonymous
+      )
 
       const timeMs = Math.round(performance.now() - start)
 
@@ -540,14 +480,8 @@ export const apiClient = {
       apiLogger.response(url, response.status, data, timeMs)
 
       if (!response.ok) {
-        notifyUnauthorized(response.status, useBearerAuth || Boolean(useTokenAuth))
-        const message =
-          typeof data?.message === "string"
-            ? data.message
-            : typeof data?.message?.message === "string"
-              ? data.message.message
-              : response.statusText
-        throw new ApiError(response.status, message)
+        notifyUnauthorized(response.status, !anonymous)
+        throw new ApiError(response.status, parseErrorMessage(data, response.statusText))
       }
 
       return data as T
@@ -558,15 +492,13 @@ export const apiClient = {
     }
   },
 
-
-
   /* ------------------ Generic Blob Request (PDF) ------------------ */
   async requestBlob(
     endpoint: string,
-    options: RequestInit & { auth?: AuthCredentials } = {}
+    options: RequestOptions = {}
   ): Promise<{ blob: Blob; contentType: string; filename?: string }> {
     const baseUrl = getApiBaseUrl()
-    const auth = options.auth ?? getAuthFromStorage()
+    const anonymous = Boolean(options.anonymous)
     const url = `${baseUrl}${endpoint}`
     const method = options.method || "GET"
 
@@ -579,39 +511,32 @@ export const apiClient = {
       new Headers(options.headers).forEach((v, k) => headers.set(k, v))
     }
 
-    const sid = typeof auth.sid === "string" ? auth.sid.trim() : ""
-    const useBearerAuth = sid.length > 0
-    const useTokenAuth = auth.apiKey && auth.apiSecret
-
-    if (useBearerAuth) {
-      headers.set("Authorization", `Bearer ${sid}`)
-    } else if (useTokenAuth) {
-      headers.set("Authorization", `token ${auth.apiKey}:${auth.apiSecret}`)
-    }
-
     apiLogger.request(method, url, headers, options.body)
     const start = performance.now()
 
     try {
-      const resp = await proxyAwareFetch(url, {
-        method,
-        headers,
-        body: options.body,
-        signal: options.signal,
-        credentials: "omit",
-      })
+      const resp = await proxyFetch(
+        url,
+        {
+          method,
+          headers,
+          body: options.body,
+          signal: options.signal,
+        },
+        anonymous
+      )
       const timeMs = Math.round(performance.now() - start)
 
       if (!resp.ok) {
         let errMsg = resp.statusText
         try {
           const errJson = await resp.clone().json()
-          errMsg =
-            (typeof errJson?.message === "string" && errJson.message) ||
-            (typeof errJson?.message?.message === "string" && errJson.message.message) ||
-            JSON.stringify(errJson)
-        } catch {}
+          errMsg = parseErrorMessage(errJson, resp.statusText)
+        } catch {
+          /* keep statusText */
+        }
         apiLogger.response(url, resp.status, errMsg, timeMs)
+        notifyUnauthorized(resp.status, !anonymous)
         throw new ApiError(resp.status, errMsg)
       }
 
@@ -633,11 +558,6 @@ export const apiClient = {
   },
 
   /* ------------------ Statements ------------------ */
-  /**
-   * POST `prosessed_orderit.orderit.get_customer_statement_url`.
-   * Server resolves the Customer by **customer_name** (`Customer.customer_name`), not by document name.
-   * Pass the display name from `useCustomerName` (same value as `customer` / `customerName` in form_dict / JSON).
-   */
   async getCustomerStatementUrl(
     customerName: string,
     startDate: string,
@@ -652,17 +572,10 @@ export const apiClient = {
     }
 
     const baseUrl = getApiBaseUrl()
-    const auth = getAuthFromStorage()
     const headers = new Headers({
       "Content-Type": "application/json",
       Accept: "application/pdf, application/json, application/octet-stream, */*",
     })
-    const sid = typeof auth.sid === "string" ? auth.sid.trim() : ""
-    if (sid.length > 0) {
-      headers.set("Authorization", `Bearer ${sid}`)
-    } else if (auth.apiKey && auth.apiSecret) {
-      headers.set("Authorization", `token ${auth.apiKey}:${auth.apiSecret}`)
-    }
 
     const endpoint = `${baseUrl}/api/method/prosessed_orderit.orderit.get_customer_statement_url`
     const body = JSON.stringify({
@@ -677,12 +590,15 @@ export const apiClient = {
     apiLogger.request("POST", endpoint, headers, { customer: c, start_date: start, end_date: end })
 
     const t0 = performance.now()
-    const resp = await proxyAwareFetch(endpoint, {
-      method: "POST",
-      headers,
-      body,
-      credentials: "omit",
-    })
+    const resp = await proxyFetch(
+      endpoint,
+      {
+        method: "POST",
+        headers,
+        body,
+      },
+      false
+    )
     const elapsed = Math.round(performance.now() - t0)
 
     if (!resp.ok) {
@@ -697,6 +613,7 @@ export const apiClient = {
         /* keep statusText */
       }
       apiLogger.response(endpoint, resp.status, errMsg, elapsed)
+      notifyUnauthorized(resp.status, true)
       if (resp.status === 403) {
         throw new ApiError(403, "Authentication failed. Please login again.")
       }

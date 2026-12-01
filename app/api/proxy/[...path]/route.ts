@@ -1,5 +1,9 @@
+import { readSession } from "@/lib/server/session"
 import { isAllowedProsessedOrigin } from "@/lib/utils/tenant-url"
 import { NextRequest, NextResponse } from "next/server"
+
+const SESSION_HEADER = "x-proxy-session"
+const ORIGIN_HEADER = "x-proxy-origin"
 
 const buildTargetUrl = (req: NextRequest, pathParts: string[], origin: string): string => {
   const rawPath = `/${pathParts.join("/")}`
@@ -7,20 +11,55 @@ const buildTargetUrl = (req: NextRequest, pathParts: string[], origin: string): 
   return `${origin.replace(/\/$/, "")}${rawPath}${search}`
 }
 
+const isSameOriginRequest = (req: NextRequest): boolean => {
+  const secFetchSite = req.headers.get("sec-fetch-site")
+  if (secFetchSite && secFetchSite !== "same-origin") return false
+  return true
+}
+
 const forward = async (req: NextRequest, pathParts: string[]) => {
-  const origin = req.headers.get("x-proxy-origin")
-  if (!isAllowedProsessedOrigin(origin)) {
-    return NextResponse.json({ message: "Proxy origin not allowed" }, { status: 403 })
+  // Custom header required so cookie-authenticated requests are not simple CSRF.
+  if (!isSameOriginRequest(req)) {
+    return NextResponse.json({ message: "Forbidden" }, { status: 403 })
   }
 
   if (!pathParts.length) {
     return NextResponse.json({ message: "Missing path" }, { status: 400 })
   }
 
+  // Only proxy Frappe/API paths — never arbitrary upstream URLs.
+  if (pathParts[0] !== "api") {
+    return NextResponse.json({ message: "Proxy path not allowed" }, { status: 403 })
+  }
+
+  const useSession = req.headers.get(SESSION_HEADER) === "1"
+  let origin: string | null = null
+  let authorization: string | null = null
+
+  if (useSession) {
+    const session = await readSession()
+    if (!session) {
+      return NextResponse.json({ message: "Not authenticated" }, { status: 401 })
+    }
+    origin = session.companyUrl
+    authorization = `Bearer ${session.sid}`
+  } else {
+    const headerOrigin = req.headers.get(ORIGIN_HEADER)
+    if (!isAllowedProsessedOrigin(headerOrigin)) {
+      return NextResponse.json({ message: "Proxy origin not allowed" }, { status: 403 })
+    }
+    origin = headerOrigin
+    // Anonymous proxy calls never forward a client Authorization header.
+  }
+
+  if (!origin || !isAllowedProsessedOrigin(origin)) {
+    return NextResponse.json({ message: "Proxy origin not allowed" }, { status: 403 })
+  }
+
   const targetUrl = buildTargetUrl(req, pathParts, origin)
   const headers = new Headers()
 
-  const authorization = req.headers.get("authorization")
+  // Never trust a browser-supplied Authorization header.
   if (authorization) headers.set("Authorization", authorization)
 
   const contentType = req.headers.get("content-type")

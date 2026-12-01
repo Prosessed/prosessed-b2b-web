@@ -16,7 +16,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useDebounce } from "@/hooks/use-debounce"
 import { getApiBaseUrl } from "@/lib/api/client"
 import { useBannersAndDeals, useSearch } from "@/lib/api/hooks"
-import { clearAuthCookie } from "@/lib/auth/actions"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
 import { useCartDrawer } from "@/lib/cart/drawer-context"
@@ -384,13 +383,14 @@ export function Navigation() {
           asChild
           size="sm"
           className={cn(
+            // Icon-first on narrow phones so search stays usable; label from ~400px.
             "md:hidden shrink-0 rounded-full font-bold text-xs shadow-md shadow-primary/15 hover:shadow-lg hover:shadow-primary/20 transition-shadow",
             searchTerm.length > 0 && "hidden"
           )}
         >
           <Link href="/products" className="gap-1.5" aria-label="Shop Now">
             <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            Shop Now
+            <span className="hidden min-[400px]:inline">Shop Now</span>
           </Link>
         </Button>
 
@@ -427,7 +427,8 @@ export function Navigation() {
           variant="ghost"
           size="icon"
           onClick={toggleTheme}
-          className="hidden sm:inline-flex text-foreground hover:bg-accent hover:text-accent-foreground border border-border hover:border-primary/50"
+          aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
+          className="inline-flex shrink-0 text-foreground hover:bg-accent hover:text-accent-foreground border border-border hover:border-primary/50"
         >
           {isDark ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
         </Button>
@@ -502,8 +503,7 @@ export function Navigation() {
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   onClick={async () => {
-                    await clearAuthCookie()
-                    logout()
+                    await logout()
                   }}
                   className="text-destructive focus:text-destructive"
                 >

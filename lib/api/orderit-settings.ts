@@ -17,12 +17,9 @@ export type OrderitSettings = {
 const isTruthyOne = (v: unknown): boolean =>
   v === 1 || v === "1" || v === true
 
-type Auth = { apiKey?: string | null; apiSecret?: string | null; sid?: string | null }
-
-const requestOrderitSettings = (auth: Auth) =>
+const requestOrderitSettings = () =>
   apiClient.request<{ message?: OrderitSettings } | OrderitSettings>(ORDERIT_SETTINGS_PATH, {
     method: "GET",
-    auth,
   })
 
 const parseOrderitSettingsResponse = (
@@ -39,9 +36,9 @@ const parseOrderitSettingsResponse = (
 /**
  * Validate session on app load. Returns false when the API responds with 401.
  */
-export const validateOrderitSession = async (auth: Auth): Promise<boolean> => {
+export const validateOrderitSession = async (): Promise<boolean> => {
   try {
-    await requestOrderitSettings(auth)
+    await requestOrderitSettings()
     return true
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) return false
@@ -53,9 +50,9 @@ export const validateOrderitSession = async (auth: Auth): Promise<boolean> => {
  * Fetch OrderIT settings once (per auth) before product APIs.
  * Always fetches fresh (no cache) so flags stay up-to-date.
  */
-export const fetchOrderitSettings = async (auth: Auth): Promise<OrderitSettings | null> => {
+export const fetchOrderitSettings = async (): Promise<OrderitSettings | null> => {
   try {
-    const response = await requestOrderitSettings(auth)
+    const response = await requestOrderitSettings()
     return parseOrderitSettingsResponse(response)
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) throw err
@@ -71,17 +68,12 @@ export type ProductRequestExtras = {
 
 /**
  * Merge settings into a POST JSON body used by listing/search/most-bought APIs.
- * - show_in_stock_only = 1 → inStockOnly 1 unless override false
- * - Default sort = recommended: sortByRecommended 1 when settings say so — only when NOT using price sort
- * - sortByQty only when explicitly asc (low→high) or desc (high→low); mutually exclusive with sortByRecommended
  */
 export const mergeOrderitIntoBody = (
   body: Record<string, unknown>,
   settings: OrderitSettings | null,
   opts?: {
-    /** Explicit user toggle: true = force in stock only, false = force off, undefined = follow settings only */
     inStockOnlyOverride?: boolean | null
-    /** Only pass for product-page price sort: asc = low→high, desc = high→low (exact API param) */
     sortByQty?: "asc" | "desc"
   }
 ): Record<string, unknown> => {
@@ -91,7 +83,6 @@ export const mergeOrderitIntoBody = (
 
   if (priceSort) {
     out.sortByQty = priceSort
-    // Price sort replaces recommended for this request
     delete (out as { sortByRecommended?: unknown }).sortByRecommended
   } else if (settings && isTruthyOne(settings.recommended_priority_sort)) {
     out.sortByRecommended = 1

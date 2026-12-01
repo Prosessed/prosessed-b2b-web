@@ -81,7 +81,6 @@ export default function OrdersPage() {
     setPdfLoadingState({ orderId, action: "view" })
     try {
       const { blob } = await fetchSalesOrderPdfBlob({
-        sid: user.sid,
         docname: orderId,
         printFormat: defaultPrintFormat,
       })
@@ -101,7 +100,6 @@ export default function OrdersPage() {
     setPdfLoadingState({ orderId, action: "download" })
     try {
       const { blob, filename } = await fetchSalesOrderPdfBlob({
-        sid: user.sid,
         docname: orderId,
         printFormat: defaultPrintFormat,
       })

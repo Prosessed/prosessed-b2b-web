@@ -1,10 +1,10 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
+import { mutate as swrMutate } from "swr"
 import { setApiBaseUrl, setUnauthorizedHandler } from "../api/client"
 import { validateOrderitSession } from "../api/orderit-settings"
-import { clearAuthCookie, setAuthCookie } from "./actions"
-import { authStorage } from "./storage.client"
+import { purgeLegacySession } from "./legacy-session"
 import type { AuthUser } from "./types"
 
 const LOGIN_PATH = "/login"
@@ -24,26 +24,49 @@ interface AuthContextType {
   user: AuthUser | null
   isLoading: boolean
   login: (user: AuthUser) => void
-  logout: () => void
+  logout: () => Promise<void>
   isAuthenticated: boolean
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
+const clearClientCaches = async () => {
+  try {
+    await swrMutate(() => true, undefined, { revalidate: false })
+  } catch {
+    /* ignore */
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const cookieSyncedRef = useRef(false)
+  const sessionExpiredInflight = useRef<Promise<void> | null>(null)
 
   const handleSessionExpired = useCallback(async () => {
-    setUser(null)
-    authStorage.removeUser()
-    cookieSyncedRef.current = false
-    await clearAuthCookie().catch(() => {})
+    // Deduplicate: several SWR hooks can 401 at once after a bad/missing cookie.
+    if (sessionExpiredInflight.current) return sessionExpiredInflight.current
 
-    if (typeof window !== "undefined" && !isPublicRoute(window.location.pathname)) {
-      window.location.href = LOGIN_PATH
-    }
+    sessionExpiredInflight.current = (async () => {
+      setUser(null)
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          credentials: "same-origin",
+        })
+      } catch {
+        /* best effort */
+      }
+      await clearClientCaches()
+
+      if (typeof window !== "undefined" && !isPublicRoute(window.location.pathname)) {
+        window.location.href = LOGIN_PATH
+      }
+    })().finally(() => {
+      sessionExpiredInflight.current = null
+    })
+
+    return sessionExpiredInflight.current
   }, [])
 
   useEffect(() => {
@@ -57,25 +80,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
 
     const initAuth = async () => {
-      const storedUser = authStorage.getUser()
+      // Force-logout path for browsers still holding old localStorage secrets.
+      const hadLegacy = await purgeLegacySession()
+      if (cancelled) return
 
-      if (storedUser && authStorage.isSessionValid(storedUser.sid)) {
+      if (hadLegacy) {
+        // Ensure any leftover HttpOnly cookies are cleared even if the
+        // localStorage revoke call failed (force re-login after deploy).
         try {
-          setApiBaseUrl(storedUser.companyUrl)
+          await fetch("/api/auth/logout", {
+            method: "POST",
+            credentials: "same-origin",
+          })
         } catch {
-          // Stored company URL is outside the Prosessed allowlist — clear session.
-          authStorage.removeUser()
+          /* best effort */
+        }
+        setUser(null)
+        await clearClientCaches()
+        if (!cancelled) setIsLoading(false)
+        return
+      }
+
+      try {
+        const response = await fetch("/api/auth/session", {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        })
+
+        if (cancelled) return
+
+        if (!response.ok) {
           setUser(null)
+          setIsLoading(false)
+          return
+        }
+
+        const data = (await response.json()) as { user?: AuthUser }
+        const sessionUser = data.user
+        if (!sessionUser?.companyUrl) {
+          setUser(null)
+          setIsLoading(false)
+          return
+        }
+
+        try {
+          setApiBaseUrl(sessionUser.companyUrl)
+        } catch {
+          setUser(null)
+          await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
+            () => {}
+          )
           if (!cancelled) setIsLoading(false)
           return
         }
 
-        const sessionValid = await validateOrderitSession({
-          apiKey: storedUser.apiKey,
-          apiSecret: storedUser.apiSecret,
-          sid: storedUser.sid,
-        })
-
+        const sessionValid = await validateOrderitSession()
         if (cancelled) return
 
         if (!sessionValid) {
@@ -84,18 +144,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return
         }
 
-        setUser(storedUser)
-        if (!cookieSyncedRef.current) {
-          cookieSyncedRef.current = true
-          setAuthCookie(storedUser).catch(() => {})
-        }
-      } else if (storedUser) {
-        authStorage.removeUser()
-        setUser(null)
-      }
-
-      if (!cancelled) {
-        setIsLoading(false)
+        setUser(sessionUser)
+      } catch {
+        if (!cancelled) setUser(null)
+      } finally {
+        if (!cancelled) setIsLoading(false)
       }
     }
 
@@ -107,16 +160,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [handleSessionExpired])
 
   const login = (userData: AuthUser) => {
-    // Reject sessions whose API host is outside the Prosessed allowlist.
     setApiBaseUrl(userData.companyUrl)
     setUser(userData)
-    authStorage.setUser(userData)
-    authStorage.setSession(userData.sid)
   }
 
-  const logout = () => {
+  const logout = async () => {
     setUser(null)
-    authStorage.removeUser()
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+      })
+    } catch {
+      /* best effort — local state already cleared */
+    }
+    await clearClientCaches()
   }
 
   return (
