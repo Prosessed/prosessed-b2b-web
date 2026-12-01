@@ -26,7 +26,7 @@ const defaultDeals = [
 ]
 
 export function StickyDealCards() {
-  const { data, isLoading } = useBannersAndDeals()
+  const { data, isLoading, isValidating } = useBannersAndDeals()
   
   const deals = (data?.deals || []).map((deal, index) => ({
     id: String(index),
@@ -40,9 +40,10 @@ export function StickyDealCards() {
     gradient: index % 3 === 0 ? "from-orange-500 to-red-500" : index % 3 === 1 ? "from-blue-500 to-purple-500" : "from-green-500 to-emerald-500",
   }))
 
+  const waitingForDeals = !data || isLoading || isValidating
   const displayDeals = deals.length > 0 ? deals : defaultDeals
   
-  if (isLoading) {
+  if (waitingForDeals && deals.length === 0) {
     return (
       <section className="py-8">
         <div className="flex items-center justify-between mb-6">

@@ -63,7 +63,7 @@ const defaultHeroBanners = [
 ]
 
 export default function HomePage() {
-  const { data, isLoading } = useBannersAndDeals()
+  const { data, isLoading, isValidating } = useBannersAndDeals()
 
   // Scroll to #categories when opening home with hash (e.g. from nav on another page)
   useEffect(() => {
@@ -87,6 +87,9 @@ export default function HomePage() {
     redirect_url: banner.redirect_url,
   }))
 
+  // Only fall back to marketing defaults after a successful empty response —
+  // never while loading/retrying (that was flashing defaults right after login).
+  const waitingForBanners = !data || isLoading || isValidating
   const displayBanners = heroBanners.length > 0 ? heroBanners : defaultHeroBanners
 
   return (
@@ -94,8 +97,8 @@ export default function HomePage() {
       {/* <AnimatedBanner items={bannerItems} /> */}
 
       <div className="container mx-auto px-4 py-6">
-        {isLoading ? (
-          <Skeleton className="aspect-video rounded-lg" />
+        {waitingForBanners && heroBanners.length === 0 ? (
+          <Skeleton className="aspect-video rounded-lg" aria-label="Loading banners" />
         ) : (
           <HeroCarousel banners={displayBanners} />
         )}

@@ -890,51 +890,53 @@ export interface BannersAndDealsResponse {
 export function useBannersAndDeals() {
   const { user, isLoading: authLoading } = useAuth()
 
-  // Session + company in the key so SWR does not reuse a stale cache after login
-  // or when switching tenant (was showing defaults until manual refresh).
+  // Home requires auth; never fetch as guest. A guest/anonymous call returns empty
+  // banners, and swallowing that as success made the UI stick on defaults until a
+  // full refresh (soft login kept the empty SWR entry / errored first paint).
   const swrKey =
-    authLoading
+    authLoading || !user
       ? null
-      : (["bannersAndDeals", user?.email ?? "guest", user?.companyUrl ?? ""] as const)
+      : (["bannersAndDeals", user.email, user.companyUrl] as const)
 
   const swr = useSWR(
     swrKey,
     async () => {
-      try {
-        const response = await apiClient.request<any>(
-          "/api/method/prosessed_order.api.get_b2b_banners_and_deals",
-          {
-            method: "POST",
-            body: JSON.stringify({}),
-            ...(!user ? { anonymous: true } : {}),
-          }
-        )
+      const response = await apiClient.request<any>(
+        "/api/method/prosessed_order.api.get_b2b_banners_and_deals",
+        {
+          method: "POST",
+          body: JSON.stringify({}),
+        }
+      )
 
-        const data = response?.message || response
-        return data as BannersAndDealsResponse
-      } catch (error) {
-        console.error("[useBannersAndDeals] Failed to load banners and deals:", error)
-        return {
-          company_logo: undefined,
-          banners: [],
-          deals: [],
-          announcement_popup: null,
-          social_handles: null,
-          // Default to existing behavior: quotations.
-          order_quote_logic: { create_order: 0, create_quote: 1 },
-        } as BannersAndDealsResponse
-      }
+      const raw = response?.message || response
+      const data = raw && typeof raw === "object" ? raw : {}
+
+      return {
+        company_logo: typeof data.company_logo === "string" ? data.company_logo : undefined,
+        banners: Array.isArray(data.banners) ? data.banners : [],
+        deals: Array.isArray(data.deals) ? data.deals : [],
+        announcement_popup: data.announcement_popup ?? null,
+        social_handles: data.social_handles ?? null,
+        order_quote_logic: data.order_quote_logic ?? { create_order: 0, create_quote: 1 },
+      } as BannersAndDealsResponse
     },
     {
       revalidateOnFocus: false,
       revalidateOnReconnect: true,
+      revalidateOnMount: true,
       dedupingInterval: 60000, // Cache for 1 minute
+      shouldRetryOnError: true,
+      errorRetryCount: 3,
     }
   )
 
+  // Keep the skeleton up while auth is resolving or the first authenticated
+  // fetch has not produced data yet (including retries after a transient error).
+  const waitingForData = Boolean(swrKey) && !swr.data && !swr.error
   return {
     ...swr,
-    isLoading: authLoading || swr.isLoading,
+    isLoading: authLoading || swr.isLoading || (swr.isValidating && waitingForData),
   }
 }
 
