@@ -28,15 +28,13 @@ export interface LoginResponse {
   full_name: string
 }
 
+/** Client-safe profile. Session credentials (sid) live only in an HttpOnly cookie. */
 export interface AuthUser {
   email: string
   fullName: string
   username: string
   companyName: string
   salesPerson?: string
-  apiKey: string
-  apiSecret: string
-  sid: string
   customerId: string
   isCustomer: boolean
   defaultWarehouse: string

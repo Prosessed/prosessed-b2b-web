@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAllInvoices, useCustomerDetails } from "@/lib/api/hooks"
-import { clearAuthCookie } from "@/lib/auth/actions"
 import { useAuth } from "@/lib/auth/context"
 import { toPlainText } from "@/lib/utils/html"
 import { Building, CreditCard, Edit, LogOut, Mail, MapPin, Package, RotateCcw, User, Phone, Users } from "lucide-react"
@@ -38,8 +37,7 @@ export default function AccountPage() {
   }
 
   const handleLogout = async () => {
-    await clearAuthCookie()
-    logout()
+    await logout()
     router.push("/login")
   }
 

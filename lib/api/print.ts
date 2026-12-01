@@ -11,7 +11,7 @@ export const usePrintFormatsForDoctype = (doctype?: string | null) => {
   const { user } = useAuth()
   const dt = doctype ?? null
 
-  const key = user && dt ? ["printFormatsForDoctype", dt, user.apiKey] : null
+  const key = user && dt ? ["printFormatsForDoctype", dt, user.email] : null
 
   return useSWR(
     key,
@@ -22,7 +22,6 @@ export const usePrintFormatsForDoctype = (doctype?: string | null) => {
         {
           method: "POST",
           body: JSON.stringify({ doctype: dt }),
-          auth: { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid },
         }
       )
       const raw = response?.message ?? response
@@ -40,7 +39,6 @@ export const useDefaultSalesOrderPrintFormat = () => {
 }
 
 export const fetchSalesOrderPdfBlob = async (args: {
-  sid: string
   docname: string
   printFormat: string
 }) => {
@@ -53,7 +51,6 @@ export const fetchSalesOrderPdfBlob = async (args: {
         docname: args.docname,
         print_format: args.printFormat,
       }),
-      auth: { sid: args.sid },
     }
   )
   return { blob, filename }
@@ -68,7 +65,6 @@ export const useDefaultSalesInvoicePrintFormat = () => {
 }
 
 export const fetchSalesInvoicePdfBlob = async (args: {
-  sid: string
   docname: string
   printFormat: string
 }) => {
@@ -81,9 +77,7 @@ export const fetchSalesInvoicePdfBlob = async (args: {
         docname: args.docname,
         print_format: args.printFormat,
       }),
-      auth: { sid: args.sid },
     }
   )
   return { blob, filename }
 }
-

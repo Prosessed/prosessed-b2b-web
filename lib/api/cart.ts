@@ -236,11 +236,6 @@ export async function createCart(
         ...params,
         custom_order_source: "B2B Portal",
       }),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }
@@ -260,11 +255,6 @@ export async function getCart(
         quotation: quotationId,
         customer_id: customerId || user.customerId,
       }),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }
@@ -285,11 +275,6 @@ export async function getFullCart(
         quotation: quotationId,
         customer_id: customerId || user.customerId,
       }),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }
@@ -320,11 +305,6 @@ export async function modifyCart(
     {
       method: "POST",
       body: JSON.stringify(body),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }
@@ -340,11 +320,6 @@ export async function submitCart(
     {
       method: "POST",
       body: JSON.stringify(params),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }
@@ -376,11 +351,6 @@ export async function createSalesOrderFromCart(
     {
       method: "POST",
       body: JSON.stringify(body),
-      auth: {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      },
     }
   )
 }

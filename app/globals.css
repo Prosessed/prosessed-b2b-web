@@ -227,3 +227,21 @@ html.dark input[type="datetime-local"]:not(.date-input-custom-indicator)::-webki
     @apply object-contain w-full h-full;
   }
 }
+
+/*
+  Chrome paints a pale yellow/white fill on autofilled inputs (including after
+  picking a suggestion). Force dark-theme colors for login fields.
+*/
+.dark .login-field-input:-webkit-autofill,
+.dark .login-field-input:-webkit-autofill:hover,
+.dark .login-field-input:-webkit-autofill:focus,
+.dark .login-field-input:-webkit-autofill:active {
+  -webkit-text-fill-color: #f2f5f2 !important;
+  caret-color: #f2f5f2;
+  color: #f2f5f2 !important;
+  background-color: #222a25 !important;
+  background-image: none !important;
+  box-shadow: 0 0 0 1000px #222a25 inset !important;
+  transition: background-color 99999s ease-in-out 0s;
+  filter: none !important;
+}

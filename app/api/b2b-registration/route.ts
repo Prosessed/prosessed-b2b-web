@@ -5,18 +5,14 @@ import {
   type B2bRegistrationPayload,
 } from "@/lib/server/frappe-internal"
 
+// Signup UI only collects contact + email + phone. GST / address are optional
+// placeholders sent as empty strings — do not require them here.
 const REQUIRED_FIELDS: (keyof B2bRegistrationPayload)[] = [
   "company_name",
   "contact_person",
   "email",
   "phone",
   "portal_link",
-  "gst_number",
-  "address_line_1",
-  "city",
-  "state",
-  "country",
-  "pincode",
 ]
 
 const asPayload = (body: unknown): B2bRegistrationPayload | null => {

@@ -19,7 +19,6 @@ type WarehousesByCustomerBranchResponse = {
 }
 
 const getWarehousesByCustomerBranch = async (
-  auth: { apiKey?: string | null; apiSecret?: string | null; sid?: string | null },
   customerId: string,
   company?: string | null
 ) => {
@@ -31,7 +30,6 @@ const getWarehousesByCustomerBranch = async (
     `/api/method/prosessed_orderit.orderit.get_warehouses_based_on_customer_branch?${search.toString()}`,
     {
       method: "GET",
-      auth,
     }
   )
   const raw = response?.message ?? response
@@ -44,14 +42,13 @@ export const useWarehousesByCustomerBranch = (customerIdOverride?: string | null
   const { user } = useAuth()
   const customerId = customerIdOverride ?? user?.customerId ?? null
 
-  const key = user && customerId ? ["warehousesByCustomerBranch", customerId, user.companyName, user.apiKey] : null
+  const key = user && customerId ? ["warehousesByCustomerBranch", customerId, user.companyName, user.email] : null
 
   return useSWR(
     key,
     async () => {
       if (!user || !customerId) return null
-      const auth = { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
-      return await getWarehousesByCustomerBranch(auth, customerId, user.companyName)
+      return await getWarehousesByCustomerBranch(customerId, user.companyName)
     },
     {
       revalidateOnFocus: false,
@@ -97,8 +94,7 @@ export function useItems(params: UseItemsParams) {
         ? "/api/method/prosessed_orderit.orderit.get_items_from_item_group_vtwo"
         : "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v2"
 
-      const auth = { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
-      const settings = await fetchOrderitSettings(auth)
+      const settings = await fetchOrderitSettings()
 
       const baseBody: Record<string, unknown> = {
         item_group: params.item_group,
@@ -151,11 +147,6 @@ export function useItems(params: UseItemsParams) {
       const response = await apiClient.request<any>(endpointWithParams, {
         method: "POST",
         body: JSON.stringify(body),
-        auth: {
-          apiKey: user.apiKey,
-          apiSecret: user.apiSecret,
-          sid: user.sid,
-        },
       })
 
       // Normalize response so UI can rely on message.items + message.pagination
@@ -236,9 +227,7 @@ export function useSearch(
     key,
     async () => {
       if (!user || !term || term.length < 2) return null
-
-      const auth = { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
-      const settings = await fetchOrderitSettings(auth)
+      const settings = await fetchOrderitSettings()
 
       const baseBody: Record<string, unknown> = {
         search_key: term,
@@ -282,11 +271,6 @@ export function useSearch(
       const response = await apiClient.request<any>(endpoint, {
         method: "POST",
         body: JSON.stringify(requestBody),
-        auth: {
-          apiKey: user.apiKey,
-          apiSecret: user.apiSecret,
-          sid: user.sid,
-        },
       })
 
       console.log(`[Search API] POST /api/method/prosessed_orderit.orderit.search_items - Term: "${term}" - Status: OK`)
@@ -343,11 +327,6 @@ export function useItemDetails(itemCode: string | null, qty: number = 1) {
           warehouse: resolvedWarehouse,
           company: user.companyName,
         }),
-        auth: {
-          apiKey: user.apiKey,
-          apiSecret: user.apiSecret,
-          sid: user.sid,
-        },
       })
       console.log(`[Item Details API] POST /api/method/prosessed_orderit.orderit.get_item_details - Item: ${itemCode} - Status: OK`)
       console.log(`[Item Details API] Response structure:`, {
@@ -401,11 +380,6 @@ export function useItemImageMap(itemCodes: string[]) {
                   warehouse: user.defaultWarehouse || "",
                   company: user.companyName,
                 }),
-                auth: {
-                  apiKey: user.apiKey,
-                  apiSecret: user.apiSecret,
-                  sid: user.sid,
-                },
               }
             )
             const detail = response?.message || response
@@ -443,8 +417,8 @@ export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
       }
 
       const url = "/api/method/prosessed_orderit.orderit.get_most_bought_items_vtwo"
-      const auth = { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
-      const settings = await fetchOrderitSettings(auth)
+
+      const settings = await fetchOrderitSettings()
 
       const baseBody: Record<string, unknown> = {
         customer_id: user.customerId,
@@ -482,11 +456,6 @@ export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
       const response = await apiClient.request<any>(endpointWithParams, {
         method: "POST",
         body: JSON.stringify(body),
-        auth: {
-          apiKey: user.apiKey,
-          apiSecret: user.apiSecret,
-          sid: user.sid,
-        },
       })
       const items = response?.message?.items || response?.items || []
       console.log(`[MostBought API] POST ${url} - Status: ${response?.status || response?.message?.status || 'OK'} - Items: ${items.length}`)
@@ -527,17 +496,11 @@ export function useQuotations(params?: UseQuotationsParams) {
     async () => {
       if (!user?.customerId) return null
 
-      const auth = {
-        apiKey: user.apiKey,
-        apiSecret: user.apiSecret,
-        sid: user.sid,
-      }
-
       const customerNameResponse = await apiClient.request<{ message?: unknown }>(
         `/api/method/prosessed_orderit.orderit.get_customer_names?customer_id=${encodeURIComponent(
           user.customerId
         )}`,
-        { method: "GET", auth }
+        { method: "GET" }
       )
       const customerDisplayName = resolveCustomerDisplayName(
         customerNameResponse?.message,
@@ -554,7 +517,6 @@ export function useQuotations(params?: UseQuotationsParams) {
         `/api/method/prosessed_orderit.orderit.get_all_quotations?${search}`,
         {
           method: "GET",
-          auth,
         }
       )
 
@@ -596,11 +558,6 @@ export function useQuotationDetails(quotationId: string | null) {
         )}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 
@@ -655,11 +612,6 @@ export function useSalesPersonOrders(params?: UseSalesPersonOrdersParams) {
         `/api/method/prosessed_orderit.orderit.get_sales_person_orders?${search}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
       const msg = response?.message
@@ -687,11 +639,6 @@ export function useOrderDetails(orderId: string | null) {
         `/api/method/prosessed_orderit.orderit.get_order_details?order_id=${encodeURIComponent(orderId)}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
       return response?.message ?? null
@@ -713,11 +660,6 @@ export function useCustomerDetails(customerId: string | null) {
         `/api/method/prosessed_orderit.orderit.get_customer_details?customer_id=${encodeURIComponent(customerId)}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
       return response?.message ?? null
@@ -775,11 +717,6 @@ export function useCustomerName(customerId: string | null) {
         )}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 
@@ -827,8 +764,7 @@ export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptio
     key,
     async () => {
       if (!user) return null
-      const auth = { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
-      const settings = await fetchOrderitSettings(auth)
+      const settings = await fetchOrderitSettings()
 
       const params = new URLSearchParams({
         customer: user.customerId,
@@ -859,11 +795,6 @@ export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptio
         `/api/method/prosessed_orderit.orderit_app.apis.quickaccess.tagged_items.tagged_items.get_items_with_tags_v2?${params}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 
@@ -964,7 +895,7 @@ export function useBannersAndDeals() {
   const swrKey =
     authLoading
       ? null
-      : (["bannersAndDeals", user?.sid ?? "guest", user?.companyUrl ?? ""] as const)
+      : (["bannersAndDeals", user?.email ?? "guest", user?.companyUrl ?? ""] as const)
 
   const swr = useSWR(
     swrKey,
@@ -975,15 +906,7 @@ export function useBannersAndDeals() {
           {
             method: "POST",
             body: JSON.stringify({}),
-            ...(user
-              ? {
-                  auth: {
-                    apiKey: user.apiKey,
-                    apiSecret: user.apiSecret,
-                    sid: user.sid,
-                  },
-                }
-              : {}),
+            ...(!user ? { anonymous: true } : {}),
           }
         )
 
@@ -1139,7 +1062,7 @@ export function useAllInvoices(params?: UseAllInvoicesParams) {
   const pageSize = params?.pageSize ?? 10
   const customerId = params?.customerId ?? user?.customerId ?? null
 
-  const key = user ? ["allInvoices", customerId, page, pageSize, user.apiKey] : null
+  const key = user ? ["allInvoices", customerId, page, pageSize, user.email] : null
 
   return useSWR(
     key,
@@ -1156,11 +1079,6 @@ export function useAllInvoices(params?: UseAllInvoicesParams) {
         `/api/method/prosessed_orderit.orderit.get_all_invoices?${search.toString()}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 
@@ -1215,7 +1133,7 @@ export function useReturnRequests(params?: UseReturnRequestsParams) {
   const pageSize = params?.pageSize ?? 10
   const customerId = params?.customerId ?? user?.customerId ?? null
 
-  const key = user && customerId ? ["returnRequests", customerId, page, pageSize, user.apiKey] : null
+  const key = user && customerId ? ["returnRequests", customerId, page, pageSize, user.email] : null
 
   return useSWR(
     key,
@@ -1237,11 +1155,6 @@ export function useReturnRequests(params?: UseReturnRequestsParams) {
         `/api/method/prosessed_orderit.orderit.get_return_requests_list?${search.toString()}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 
@@ -1263,8 +1176,7 @@ export function useReturnRequests(params?: UseReturnRequestsParams) {
 }
 
 export async function createSalesOrderReturn(
-  input: CreateSalesOrderReturnInput,
-  auth?: { apiKey?: string | null; apiSecret?: string | null; sid?: string | null }
+  input: CreateSalesOrderReturnInput
 ): Promise<CreateSalesOrderReturnResponse> {
   const formData = new FormData()
   const customerName = String(input.customerName ?? "").trim()
@@ -1300,7 +1212,6 @@ export async function createSalesOrderReturn(
       const response = await apiClient.request<{ message?: CreateSalesOrderReturnResponse }>(endpoint, {
         method: "POST",
         body: formData,
-        auth,
       })
 
       const result = (response?.message ?? response) as CreateSalesOrderReturnResponse
@@ -1320,7 +1231,7 @@ export async function createSalesOrderReturn(
 export function useInvoiceDetails(invoiceId: string | null) {
   const { user } = useAuth()
 
-  const key = user && invoiceId ? ["invoiceDetails", invoiceId, user.apiKey] : null
+  const key = user && invoiceId ? ["invoiceDetails", invoiceId, user.email] : null
 
   return useSWR(
     key,
@@ -1331,11 +1242,6 @@ export function useInvoiceDetails(invoiceId: string | null) {
         `/api/method/prosessed_orderit.orderit.get_invoice_details?invoice_id=${encodeURIComponent(invoiceId)}`,
         {
           method: "GET",
-          auth: {
-            apiKey: user.apiKey,
-            apiSecret: user.apiSecret,
-            sid: user.sid,
-          },
         }
       )
 

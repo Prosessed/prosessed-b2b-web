@@ -50,10 +50,16 @@ export function Footer() {
   const productName = isBrandedTenant ? brand!.branding.productName : "B2B Ordering Portal"
   const isDistinctShell = Boolean(brand?.features.distinctShell)
 
-  const isLoginRoute = pathname.startsWith("/login")
+  // Auth screens use their own chrome; site footer + its mt-16 left a black gap
+  // under the store signup/login backdrop in dark mode.
+  const isAuthRoute =
+    pathname.startsWith("/login") || pathname.startsWith("/signup")
+  // Contact page has its own support UI — hide the empty company/contact footer block.
+  const isContactPage = pathname.startsWith("/contact")
+  const hideSiteFooter = isAuthRoute || isContactPage
 
   useEffect(() => {
-    if (!isAuthenticated || isLoginRoute) return
+    if (!isAuthenticated || hideSiteFooter) return
     if (branding) return
 
     const loadBranding = async () => {
@@ -67,9 +73,9 @@ export function Footer() {
       }
     }
     loadBranding()
-  }, [isAuthenticated, isLoginRoute, branding])
+  }, [isAuthenticated, hideSiteFooter, branding])
 
-  if (isLoginRoute) {
+  if (hideSiteFooter) {
     return null
   }
 
@@ -102,7 +108,7 @@ export function Footer() {
       className={
         isDistinctShell
           ? "mt-16 border-t border-primary/15 bg-primary/[0.04]"
-          : "bg-muted/30 border-t mt-16"
+          : "mt-16 border-t bg-muted/30"
       }
     >
       <div className="container mx-auto px-4 sm:px-6 py-8 sm:py-10">

@@ -24,7 +24,7 @@ import {
   useRef,
   useState,
 } from "react"
-import useSWR from "swr"
+import useSWR, { useSWRConfig } from "swr"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
 
 interface CartContextType {
@@ -77,6 +77,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
     )
     return run
   }, [])
+
+  const { mutate: globalMutate } = useSWRConfig()
 
   const { data, error, isLoading, isValidating, mutate } = useSWR<{
     cart: GetFullCartResponse["cart"] | null
@@ -134,6 +136,57 @@ export function CartProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     cartRef.current = data?.cart ?? null
   }, [data?.cart])
+
+  /**
+   * After place-order / submit-quote / clear, SWR may still hold older cart keys
+   * (different quotationId × useFullCart). Null only the active key, then flip
+   * quotationId to null, and the UI rebinds to a stale cached cart until refresh.
+   * Wipe every cart cache entry for this customer, then revalidate the empty key.
+   */
+  const resetCartCaches = useCallback(async () => {
+    const customerId = user?.customerId
+    prevCartNameRef.current = null
+    setQuotationIdSynced(null)
+    cartRef.current = null
+
+    if (!customerId) {
+      await mutate({ cart: null }, false)
+      return
+    }
+
+    await globalMutate(
+      (key) =>
+        Array.isArray(key) &&
+        key[0] === "cart" &&
+        key[1] === customerId,
+      { cart: null },
+      { revalidate: false }
+    )
+
+    await globalMutate(
+      ["cart", customerId, null, useFullCart],
+      async () => {
+        try {
+          if (useFullCart) {
+            const res = (await getFullCart(undefined, customerId, user)) as GetFullCartResponse & {
+              message?: { cart?: GetFullCartResponse["cart"] }
+            }
+            return { cart: res?.message?.cart ?? res?.cart ?? null }
+          }
+          const res = (await getCart(undefined, customerId, user)) as GetCartResponse & {
+            message?: { cart?: GetCartResponse["cart"] }
+          }
+          return {
+            cart: (res?.message?.cart ?? res?.cart ?? null) as GetFullCartResponse["cart"] | null,
+          }
+        } catch (err) {
+          console.error("[Cart Context] Post-reset cart fetch failed:", err)
+          return { cart: null }
+        }
+      },
+      { revalidate: false }
+    )
+  }, [user, useFullCart, globalMutate, mutate, setQuotationIdSynced])
 
   const refreshCart = useCallback(async () => {
     await mutate()
@@ -382,17 +435,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
             user
           )
 
-          // Clear cart after successful submission
-          setQuotationIdSynced(null)
-          cartRef.current = null
-          await mutate({ cart: null }, false)
+          await resetCartCaches()
         } catch (error) {
           console.error("[Cart Context] Failed to submit quotation:", error)
           throw error
         }
       })
     },
-    [enqueue, setQuotationIdSynced, mutate, user]
+    [enqueue, resetCartCaches, user]
   )
 
   const placeOrder = useCallback(
@@ -420,23 +470,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
             user
           )
 
-          setQuotationIdSynced(null)
-          cartRef.current = null
-          await mutate({ cart: null }, false)
+          await resetCartCaches()
         } catch (error) {
           console.error("[Cart Context] Failed to place order:", error)
           throw error
         }
       })
     },
-    [enqueue, setQuotationIdSynced, mutate, user]
+    [enqueue, resetCartCaches, user]
   )
 
   const clearCart = useCallback(() => {
-    setQuotationIdSynced(null)
-    cartRef.current = null
-    mutate({ cart: null }, false)
-  }, [mutate, setQuotationIdSynced])
+    void resetCartCaches()
+  }, [resetCartCaches])
 
   const contextValue = useMemo(
     () => ({

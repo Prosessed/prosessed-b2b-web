@@ -334,8 +334,7 @@ export default function ReturnRequestsPage() {
             uom: product.uom,
           })),
           photos,
-        },
-        { apiKey: user.apiKey, apiSecret: user.apiSecret, sid: user.sid }
+        }
       )
 
       setSubmitSuccess({
