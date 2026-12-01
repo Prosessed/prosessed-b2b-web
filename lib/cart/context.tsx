@@ -47,6 +47,15 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined)
 
+/** Empty quotations are unusable for modify_cart — treat them as no cart. */
+const normalizeCart = (
+  cart: GetFullCartResponse["cart"] | null | undefined
+): GetFullCartResponse["cart"] | null => {
+  if (!cart?.name) return null
+  if (!Array.isArray(cart.items) || cart.items.length === 0) return null
+  return cart
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const [quotationId, setQuotationId] = useState<string | null>(null)
@@ -95,7 +104,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
             user
           )) as GetFullCartResponse & { message?: { cart?: GetFullCartResponse["cart"] } }
           const cartData = response?.message?.cart ?? response?.cart ?? null
-          return { cart: cartData }
+          return { cart: normalizeCart(cartData) }
         }
 
         const response = (await getCart(
@@ -104,7 +113,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
           user
         )) as GetCartResponse & { message?: { cart?: GetCartResponse["cart"] } }
         const cartData = response?.message?.cart ?? response?.cart ?? null
-        return { cart: cartData as GetFullCartResponse["cart"] | null }
+        return {
+          cart: normalizeCart(cartData as GetFullCartResponse["cart"] | null),
+        }
       } catch (err) {
         console.error("[Cart Context] Failed to fetch cart:", err)
         return { cart: null }
@@ -171,13 +182,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
             const res = (await getFullCart(undefined, customerId, user)) as GetFullCartResponse & {
               message?: { cart?: GetFullCartResponse["cart"] }
             }
-            return { cart: res?.message?.cart ?? res?.cart ?? null }
+            return { cart: normalizeCart(res?.message?.cart ?? res?.cart ?? null) }
           }
           const res = (await getCart(undefined, customerId, user)) as GetCartResponse & {
             message?: { cart?: GetCartResponse["cart"] }
           }
           return {
-            cart: (res?.message?.cart ?? res?.cart ?? null) as GetFullCartResponse["cart"] | null,
+            cart: normalizeCart(
+              (res?.message?.cart ?? res?.cart ?? null) as GetFullCartResponse["cart"] | null
+            ),
           }
         } catch (err) {
           console.error("[Cart Context] Post-reset cart fetch failed:", err)
@@ -192,42 +205,89 @@ export function CartProvider({ children }: { children: ReactNode }) {
     await mutate()
   }, [mutate])
 
-  /** After add/remove/update: refetch with get_full_cart when useFullCart so cart page/sidebar get full info. */
-  const revalidateAfterModify = useCallback(async () => {
-    if (!user) return
-    const qId = quotationIdRef.current || cartRef.current?.name
-    const fetcher = async () => {
+  const fetchCartSnapshot = useCallback(
+    async (qId: string | null | undefined, full: boolean) => {
+      if (!user) return { cart: null as GetFullCartResponse["cart"] | null }
       try {
-        if (useFullCart) {
-          const res = await getFullCart(
+        if (full) {
+          const res = (await getFullCart(
             qId || undefined,
             user.customerId,
             user
-          )
-          const wrapped = res as GetFullCartResponse & {
+          )) as GetFullCartResponse & {
             message?: { cart?: GetFullCartResponse["cart"] }
           }
-          const cartData = wrapped?.message?.cart ?? wrapped?.cart ?? null
-          return { cart: cartData }
+          return { cart: normalizeCart(res?.message?.cart ?? res?.cart ?? null) }
         }
-        const res = await getCart(
+        const res = (await getCart(
           qId || undefined,
           user.customerId,
           user
-        )
-        const wrapped = res as GetCartResponse & {
+        )) as GetCartResponse & {
           message?: { cart?: GetCartResponse["cart"] }
         }
-        const cartData = wrapped?.message?.cart ?? wrapped?.cart ?? null
-        return { cart: cartData as GetFullCartResponse["cart"] | null }
+        return {
+          cart: normalizeCart(
+            (res?.message?.cart ?? res?.cart ?? null) as GetFullCartResponse["cart"] | null
+          ),
+        }
       } catch (err) {
-        console.error("[Cart Context] Revalidate failed:", err)
+        console.error("[Cart Context] Cart fetch failed:", err)
         return { cart: cartRef.current }
       }
+    },
+    [user]
+  )
+
+  /**
+   * After add/remove/update: write fresh cart into BOTH useFullCart caches.
+   * The drawer toggles that flag and swaps the SWR key; updating only the active
+   * key left a stale sibling cache (empty/full mismatch) that broke the next add.
+   */
+  const revalidateAfterModify = useCallback(async () => {
+    if (!user) return
+    const qId = quotationIdRef.current || cartRef.current?.name || null
+    const customerId = user.customerId
+
+    const [summary, full] = await Promise.all([
+      fetchCartSnapshot(qId, false),
+      fetchCartSnapshot(qId, true),
+    ])
+
+    const best =
+      (full.cart?.items?.length ?? 0) > 0 ? full : summary
+
+    await Promise.all([
+      globalMutate(["cart", customerId, qId, false], summary, { revalidate: false }),
+      globalMutate(["cart", customerId, qId, true], full, { revalidate: false }),
+    ])
+
+    cartRef.current = best.cart ?? null
+  }, [user, fetchCartSnapshot, globalMutate])
+
+  /** Drop a locally empty quotation so the next Add creates a fresh cart. */
+  const clearEmptyQuotationState = useCallback(async () => {
+    const customerId = user?.customerId
+    const staleId = quotationIdRef.current
+    prevCartNameRef.current = null
+    setQuotationIdSynced(null)
+    cartRef.current = null
+
+    if (!customerId) {
+      await mutate({ cart: null }, false)
+      return
     }
-    const result = await mutate(fetcher)
-    cartRef.current = result?.cart ?? null
-  }, [user, useFullCart, mutate])
+
+    await globalMutate(
+      (key) =>
+        Array.isArray(key) &&
+        key[0] === "cart" &&
+        key[1] === customerId &&
+        (key[2] === staleId || key[2] == null),
+      { cart: null },
+      { revalidate: false }
+    )
+  }, [user?.customerId, globalMutate, mutate, setQuotationIdSynced])
 
   const addItem = useCallback(
     async (item: CartItem) => {
@@ -250,13 +310,20 @@ export function CartProvider({ children }: { children: ReactNode }) {
         // Read live state at the moment this call actually runs (after any
         // earlier queued mutation has finished), not at the moment it was
         // requested — otherwise two rapid "Add" taps race on cart creation.
-        const currentQuotationId = quotationIdRef.current || cartRef.current?.name
+        let currentQuotationId = quotationIdRef.current || cartRef.current?.name || null
+        const liveItems = cartRef.current?.items ?? []
+        const existingLine = findCartLineByItemCode(
+          liveItems,
+          validatedItem.item_code
+        )
 
         try {
-          const existingLine = findCartLineByItemCode(
-            cartRef.current?.items,
-            validatedItem.item_code
-          )
+          // Empty quotation after removing the last line: modify_cart often
+          // no-ops/errors. Clear and createCart instead of reusing the shell.
+          if (currentQuotationId && liveItems.length === 0) {
+            await clearEmptyQuotationState()
+            currentQuotationId = null
+          }
 
           if (!currentQuotationId) {
             const response = await createCart({ items: [validatedItem] }, user)
@@ -269,7 +336,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
             if (quotationIdValue) {
               setQuotationIdSynced(quotationIdValue)
-              await new Promise((r) => setTimeout(r, 200))
             }
 
             await revalidateAfterModify()
@@ -294,11 +360,31 @@ export function CartProvider({ children }: { children: ReactNode }) {
             )
             await revalidateAfterModify()
           } else {
-            await modifyCart(
-              { quotation_id: currentQuotationId, add_item: validatedItem },
-              user
-            )
-            await revalidateAfterModify()
+            try {
+              await modifyCart(
+                { quotation_id: currentQuotationId, add_item: validatedItem },
+                user
+              )
+              await revalidateAfterModify()
+            } catch (modifyErr) {
+              // Stale/cancelled quotation — recover by opening a new cart.
+              console.warn(
+                "[Cart Context] modifyCart add failed; creating a new cart:",
+                modifyErr
+              )
+              await clearEmptyQuotationState()
+              const response = await createCart({ items: [validatedItem] }, user)
+              const wrapped = response as typeof response & {
+                message?: { quotation_id?: { name?: string } }
+              }
+              const quotationIdValue =
+                response.quotation_id?.name ??
+                wrapped.message?.quotation_id?.name
+              if (quotationIdValue) {
+                setQuotationIdSynced(quotationIdValue)
+              }
+              await revalidateAfterModify()
+            }
           }
         } catch (err) {
           console.error("[Cart Context] Failed to add item:", err)
@@ -307,7 +393,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
       })
     },
-    [user, enqueue, setQuotationIdSynced, revalidateAfterModify]
+    [
+      user,
+      enqueue,
+      setQuotationIdSynced,
+      revalidateAfterModify,
+      clearEmptyQuotationState,
+    ]
   )
 
   const updateItem = useCallback(
@@ -333,7 +425,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
             )
             const optimisticCart = { ...currentCart, items: optimisticItems }
             cartRef.current = optimisticCart
-            mutate({ cart: optimisticCart }, false)
+            await Promise.all([
+              globalMutate(
+                ["cart", user.customerId, currentQuotationId, false],
+                { cart: optimisticCart },
+                { revalidate: false }
+              ),
+              globalMutate(
+                ["cart", user.customerId, currentQuotationId, true],
+                { cart: optimisticCart },
+                { revalidate: false }
+              ),
+            ])
           }
 
           await modifyCart(
@@ -352,7 +455,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
       })
     },
-    [enqueue, revalidateAfterModify, user, mutate]
+    [enqueue, revalidateAfterModify, user, globalMutate]
   )
 
   const removeItem = useCallback(
@@ -371,7 +474,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
               items: currentCart.items.filter((it) => it.name !== itemId),
             }
             cartRef.current = optimisticCart
-            mutate({ cart: optimisticCart }, false)
+            // Keep both drawer/summary caches in sync during optimistic update.
+            await Promise.all([
+              globalMutate(
+                ["cart", user.customerId, currentQuotationId, false],
+                { cart: optimisticCart },
+                { revalidate: false }
+              ),
+              globalMutate(
+                ["cart", user.customerId, currentQuotationId, true],
+                { cart: optimisticCart },
+                { revalidate: false }
+              ),
+            ])
           }
 
           await modifyCart(
@@ -383,6 +498,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
           )
 
           await revalidateAfterModify()
+
+          // Last line removed → drop the empty quotation id so the next Add
+          // calls createCart (modify on an empty shell is what broke re-add).
+          if ((cartRef.current?.items?.length ?? 0) === 0) {
+            await clearEmptyQuotationState()
+          }
         } catch (err) {
           console.error("Failed to remove item:", err)
           await revalidateAfterModify()
@@ -390,7 +511,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
       })
     },
-    [enqueue, revalidateAfterModify, user, mutate]
+    [
+      enqueue,
+      revalidateAfterModify,
+      clearEmptyQuotationState,
+      user,
+      globalMutate,
+    ]
   )
 
   const updateCart = useCallback(
