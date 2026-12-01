@@ -162,9 +162,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = (userData: AuthUser) => {
     setApiBaseUrl(userData.companyUrl)
-    // Drop pre-login guest SWR entries first, then commit auth synchronously so
-    // router.push("/") never paints home/nav as a guest (empty banners/deals).
-    void swrMutate(() => true, undefined, { revalidate: false })
+    // Only drop pre-login guest banner caches — wiping every SWR key here used
+    // to leave cart caches in a bad state for the first post-login session.
+    void swrMutate(
+      (key) => Array.isArray(key) && key[0] === "bannersAndDeals",
+      undefined,
+      { revalidate: false }
+    )
+    // Commit auth before login pages call router.push("/") so home/nav do not
+    // mount one frame as a guest (empty banners/deals).
     flushSync(() => {
       setUser(userData)
     })
