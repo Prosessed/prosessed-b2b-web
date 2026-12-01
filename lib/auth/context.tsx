@@ -1,6 +1,7 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
+import { flushSync } from "react-dom"
 import { mutate as swrMutate } from "swr"
 import { setApiBaseUrl, setUnauthorizedHandler } from "../api/client"
 import { validateOrderitSession } from "../api/orderit-settings"
@@ -161,7 +162,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = (userData: AuthUser) => {
     setApiBaseUrl(userData.companyUrl)
-    setUser(userData)
+    // Drop pre-login guest SWR entries first, then commit auth synchronously so
+    // router.push("/") never paints home/nav as a guest (empty banners/deals).
+    void swrMutate(() => true, undefined, { revalidate: false })
+    flushSync(() => {
+      setUser(userData)
+    })
   }
 
   const logout = async () => {
