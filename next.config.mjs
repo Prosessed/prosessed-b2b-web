@@ -1,8 +1,5 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  turbopack: {
-    root: '.',
-  },
   // Allow phone/LAN + custom host access during local development
   allowedDevOrigins: [
     '192.168.0.4',
