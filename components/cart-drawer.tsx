@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
-import { Minus, Plus, Trash2, ShoppingCart, Loader2, X, ChevronDown } from "lucide-react"
+import { Minus, Plus, Trash2, ShoppingCart, Loader2, ChevronDown } from "lucide-react"
 import { useCartContext } from "@/lib/cart/context"
 import { useCartDrawer } from "@/lib/cart/drawer-context"
 import { useAuth } from "@/lib/auth/context"
@@ -20,12 +20,11 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 export function CartDrawer() {
   const pathname = usePathname()
   const { isOpen, closeDrawer } = useCartDrawer()
-  const { cart, isLoading, setUseFullCart, updateItem, removeItem, clearCart } =
+  const { cart, isLoading, setUseFullCart, updateItem, removeItem } =
     useCartContext()
   const { user } = useAuth()
   const router = useRouter()
   const [isUpdating, setIsUpdating] = useState<string | null>(null)
-  const [isClearing, setIsClearing] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [quantityEdits, setQuantityEdits] = useState<Record<string, string>>({})
   const currency = user?.defaultCurrency ?? "AUD"
@@ -38,7 +37,7 @@ export function CartDrawer() {
     }
   }, [isOpen, pathname, setUseFullCart])
 
-  const cartItems = cart?.items || []
+  const cartItems = useMemo(() => cart?.items ?? [], [cart?.items])
   const grandTotal = cart?.grand_total || 0
   const totalTaxesAndCharges = cart?.total_taxes_and_charges || 0
 
@@ -153,27 +152,6 @@ export function CartDrawer() {
     },
     [removeItem]
   )
-
-  const handleClearCart = useCallback(async () => {
-    const items = cart?.items || []
-    if (!cart || items.length === 0) return
-    
-    if (!confirm("Are you sure you want to clear all items from your cart?")) {
-      return
-    }
-    
-    setIsClearing(true)
-    try {
-      const removePromises = items.map((item) => removeItem(item.name))
-      await Promise.all(removePromises)
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      clearCart()
-    } catch (error) {
-      console.error("Failed to clear cart:", error)
-    } finally {
-      setIsClearing(false)
-    }
-  }, [cart, removeItem, clearCart])
 
   const handleCheckout = useCallback(() => {
     closeDrawer()

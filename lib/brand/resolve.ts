@@ -2,7 +2,6 @@ import { headers } from "next/headers"
 import {
   getDefaultTenant,
   getHostFromHeaders,
-  getTenantByHost,
   getTenantById,
   getTenantFromHeaders,
 } from "./lookup"

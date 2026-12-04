@@ -9,10 +9,22 @@ export interface Product {
   image?: string[]
   item_group?: string
   uom?: string
+  default_sales_uom?: string
+  stock_uom?: string
   stock?: number
   brand?: string
   /** Comma-separated tags from API (get_items_with_tags, item_detail, vtwo). */
   tags?: string
+  /** When enabled, detail page prices come from quantity_pricing tiers (not top-level rate). */
+  quantity_pricing?: {
+    enabled?: boolean | number | string | null
+    pricing_mode?: string | null
+    uoms?: Array<{
+      uom: string
+      base_rate: number
+      tiers: Array<{ min_qty: number; rate: number }>
+    }> | null
+  }
 }
 
 export interface ProductTag {

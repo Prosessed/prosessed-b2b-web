@@ -212,7 +212,7 @@ export default function StatementsPage() {
                   No statements generated
                 </h3>
                 <p className="text-muted-foreground">
-                  Select a date range and click "Generate" to retrieve your statement.
+                  Select a date range and click &quot;Generate&quot; to retrieve your statement.
                 </p>
               </Card>
             ) : isLoading ? (

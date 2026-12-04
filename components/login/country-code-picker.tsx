@@ -275,7 +275,7 @@ export const CountryCodePicker = ({
         )}
       >
         {filtered.length === 0 ? (
-          <li className="px-3 py-4 text-[#5B6675] dark:text-[#9AA3AF]" aria-disabled>
+          <li className="px-3 py-4 text-[#5B6675] dark:text-[#9AA3AF]">
             No countries match “{query}”
           </li>
         ) : (

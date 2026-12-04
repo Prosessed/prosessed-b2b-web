@@ -19,7 +19,6 @@ import { toPlainText } from "@/lib/utils/html"
 import { useItems, useMostBoughtItems, useSearch, useTaggedItems } from "@/lib/api/hooks"
 import { getFirstImageUrl } from "@/lib/utils/image-url"
 import { useItemGroupTree } from "@/hooks/useItemGroupTree"
-import { useAuth } from "@/lib/auth/context"
 import { motion, AnimatePresence } from "framer-motion"
 import { ChevronLeft, ChevronRight, Filter, LayoutGrid, List, Loader2, X } from "lucide-react"
 
@@ -97,7 +96,6 @@ const getCategoryGroupNames = (tree: any[], target: string): Set<string> | null 
 export default function ProductsPage() {
   const searchParams = useSearchParams()
   const router = useRouter()
-  const { user } = useAuth()
   const categoryFromUrl = searchParams.get("category") || undefined
   const searchQuery = searchParams.get("search") || undefined
   const tagFromUrl = searchParams.get("tag") || undefined
@@ -253,13 +251,38 @@ export default function ProductsPage() {
     ? taggedValidating
     : (searchQuery ? searchValidating : (effectivePreviouslyBought ? mostBoughtValidating : itemsValidating))
   const error = useTaggedView ? taggedError : (searchQuery ? searchError : (effectivePreviouslyBought ? mostBoughtError : itemsError))
-  const products = useTaggedView
-    ? productsWhenTag
-    : searchQuery
-    ? (searchData?.items || [])
-    : (effectivePreviouslyBought
-      ? (mostBoughtData?.message?.items || mostBoughtData?.message?.data || mostBoughtData?.items || [])
-      : (itemsData?.message?.items || itemsData?.message?.data || itemsData?.message?.item_list || itemsData?.items || []))
+  const products = useMemo(() => {
+    if (useTaggedView) return productsWhenTag
+    if (searchQuery) return searchData?.items || []
+    if (effectivePreviouslyBought) {
+      return (
+        mostBoughtData?.message?.items ||
+        mostBoughtData?.message?.data ||
+        mostBoughtData?.items ||
+        []
+      )
+    }
+    return (
+      itemsData?.message?.items ||
+      itemsData?.message?.data ||
+      itemsData?.message?.item_list ||
+      itemsData?.items ||
+      []
+    )
+  }, [
+    useTaggedView,
+    productsWhenTag,
+    searchQuery,
+    searchData?.items,
+    effectivePreviouslyBought,
+    mostBoughtData?.message?.items,
+    mostBoughtData?.message?.data,
+    mostBoughtData?.items,
+    itemsData?.message?.items,
+    itemsData?.message?.data,
+    itemsData?.message?.item_list,
+    itemsData?.items,
+  ])
   const pagination = useTaggedView
     ? taggedItemsData?.pagination
     : searchQuery
@@ -331,6 +354,8 @@ export default function ProductsPage() {
     if (newGridCols !== gridCols) {
       setGridCols(newGridCols)
     }
+    // Only sync FROM the URL. Including local filter state here would fight URL→state updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- URL is the source of truth for this effect
   }, [brandsFromUrl, sortFromUrl, pageSizeFromUrl, viewFromUrl, gridColsFromUrl])
 
   useEffect(() => {
@@ -364,6 +389,8 @@ export default function ProductsPage() {
       isResettingRef.current = false
     }, 100)
     return () => clearTimeout(timer)
+    // allProducts.length is read as a gate only; including it would re-trigger after clear.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filter key + pageSize drive resets
   }, [currentFiltersKey, pageSize])
 
   // Update products list when data changes
@@ -1340,7 +1367,7 @@ export default function ProductsPage() {
                 {/* End of Results */}
                 {!hasNextPage && sortedProducts.length > 0 && (
                   <div className="text-center py-8 text-muted-foreground text-sm font-medium">
-                    You've reached the end
+                    You&apos;ve reached the end
                   </div>
                 )}
               </>
@@ -1356,7 +1383,7 @@ export default function ProductsPage() {
                 </div>
                 <h3 className="text-xl font-bold mb-2">No products found</h3>
                 <p className="text-muted-foreground max-w-xs">
-                  Try adjusting your filters or search terms to find what you're looking for.
+                  Try adjusting your filters or search terms to find what you&apos;re looking for.
                 </p>
                 <Button onClick={handleClearFilters} className="mt-6 bg-primary font-bold h-11 px-8 rounded-xl">
                   Clear all filters

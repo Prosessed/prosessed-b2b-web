@@ -61,7 +61,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await clearClientCaches()
 
       if (typeof window !== "undefined" && !isPublicRoute(window.location.pathname)) {
-        window.location.href = LOGIN_PATH
+        // Hard navigation clears in-memory client state after session expiry.
+        window.location.assign(new URL(LOGIN_PATH, window.location.origin).href)
       }
     })().finally(() => {
       sessionExpiredInflight.current = null

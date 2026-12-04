@@ -22,7 +22,6 @@ import {
   Plus,
   ShoppingCart,
   Trash2,
-  X,
 } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
@@ -43,7 +42,6 @@ export default function CartPage() {
     removeItem,
     submitQuotation,
     placeOrder,
-    clearCart,
     updateCart,
   } = useCartContext()
 
@@ -56,14 +54,16 @@ export default function CartPage() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitSuccess, setSubmitSuccess] = useState<null | "quote" | "order">(null)
   const [submitError, setSubmitError] = useState<string>("")
-  const [isClearing, setIsClearing] = useState(false)
   const [itemNotes, setItemNotes] = useState<Record<string, string>>({})
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [orderNote, setOrderNote] = useState("")
   const [isSavingOrderNote, setIsSavingOrderNote] = useState(false)
   const [quantityEdits, setQuantityEdits] = useState<Record<string, string>>({})
 
-  const cartItems: CartItemResponse[] = cart?.items || []
+  const cartItems: CartItemResponse[] = useMemo(
+    () => cart?.items ?? [],
+    [cart?.items]
+  )
 
   const subtotal = cartItems.reduce((sum, item) => sum + item.amount, 0)
   const totalTaxesAndCharges = cart?.total_taxes_and_charges || 0
@@ -256,21 +256,6 @@ export default function CartPage() {
       cartItems.length,
     ]
   )
-
-  const handleClearCart = useCallback(async () => {
-    if (isClearing || !cartItems.length) return
-    if (!confirm("Are you sure you want to clear your cart?")) return
-
-    setIsClearing(true)
-    try {
-      await Promise.all(
-        cartItems.map((item) => removeItem(item.name))
-      )
-      clearCart()
-    } finally {
-      setIsClearing(false)
-    }
-  }, [cartItems, removeItem, clearCart, isClearing])
 
   if (isLoading) {
     return (

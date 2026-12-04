@@ -127,7 +127,6 @@ export default function OrderDetailPage() {
   const netTotal = m.order_net_total ?? m.order_total ?? m.net_total ?? 0
   const taxes = m.order_total_taxes_and_charges ?? m.total_taxes_and_charges ?? 0
   const workflowStatus = m.order_workflow_status ?? m.workflow_status ?? m.workflow_state
-  const docStatus = m.order_doc_status ?? m.docstatus
   const address = (m.customer_address ?? "").replace(/<br\s*\/?>/gi, "\n").trim() || "—"
 
   return (
