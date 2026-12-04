@@ -367,7 +367,7 @@ export function Navigation() {
                       <div className="flex flex-col items-center gap-2">
                         <Search className="h-8 w-8 text-muted-foreground opacity-50" />
                         <p className="text-sm font-medium text-muted-foreground">
-                          No results found for "{searchTerm}"
+                          No results found for &quot;{searchTerm}&quot;
                         </p>
                         <p className="text-xs text-muted-foreground/70">Try different keywords</p>
                       </div>

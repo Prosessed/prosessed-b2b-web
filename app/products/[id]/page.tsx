@@ -9,7 +9,6 @@ import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Badge } from "@/components/ui/badge"
-import { Separator } from "@/components/ui/separator"
 import { Minus, Plus, ArrowLeft, Loader2, AlertCircle } from "lucide-react"
 import { useItemDetails } from "@/lib/api/hooks"
 import { useCartContext } from "@/lib/cart/context"
@@ -22,7 +21,17 @@ import { toPlainText } from "@/lib/utils/html"
 import { getDisplayImageUrl, getFirstImageUrl } from "@/lib/utils/image-url"
 import { parseTags } from "@/lib/utils/tags"
 import { TagBadge } from "@/components/tag-badge"
-import { getPriceDisplay } from "@/lib/utils/pricing"
+import {
+  formatTierRangeLabel,
+  getPriceDisplay,
+  getQuantityPricingRow,
+  getTierRate,
+  isQuantityPricingEnabled,
+  normalizeUomKey,
+  resolveQuantityPrice,
+  sortTiersAscending,
+  type QuantityPricing,
+} from "@/lib/utils/pricing"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
 import type { CartItemResponse } from "@/lib/api/cart"
 import { motion } from "framer-motion"
@@ -66,8 +75,8 @@ export default function ProductDetailPage() {
       console.log("[Product Detail] Product data:", {
         item_code: product.item_code,
         item_name: product.item_name,
-        rate: product.rate,
-        price_list_rate: product.price_list_rate,
+        default_sales_uom: product.default_sales_uom,
+        quantity_pricing_enabled: isQuantityPricingEnabled(product.quantity_pricing),
         uoms: product.uoms?.length || 0,
       })
     }
@@ -81,51 +90,141 @@ export default function ProductDetailPage() {
     skipCartSyncRef.current = false
   }, [itemCode])
 
-  // Keep detail quantity in sync with cart (e.g. after edits elsewhere)
+  // Keep detail quantity in sync with cart (e.g. after edits elsewhere).
+  // Depend on stable cart line fields (not the whole cartItem object) to avoid
+  // re-syncing when the cart array is rebuilt with identical values.
   useEffect(() => {
     if (skipCartSyncRef.current || !cartItem) return
     setQuantity(cartItem.qty)
+    if (cartItem.uom) {
+      setSelectedUom(cartItem.uom)
+    }
     if (cartItem.custom_quotation_item_details) {
       setNote(cartItem.custom_quotation_item_details)
     }
-  }, [cartItem?.name, cartItem?.qty, cartItem?.custom_quotation_item_details])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional field-level deps
+  }, [cartItem?.name, cartItem?.qty, cartItem?.uom, cartItem?.custom_quotation_item_details])
 
-  // Set default UOM when data loads
+  // Step 1 — default UOM from default_sales_uom (not top-level price snapshot)
+  const defaultUom = useMemo(() => {
+    if (!product) return null
+    return (
+      product.default_sales_uom ||
+      product.uom ||
+      product.stock_uom ||
+      product.uoms?.[0]?.uom ||
+      null
+    )
+  }, [product])
+
   useEffect(() => {
-    if (product?.uom && !selectedUom) {
-      setSelectedUom(product.uom)
-    }
-  }, [product?.uom, selectedUom])
+    if (selectedUom || !defaultUom) return
+    setSelectedUom(defaultUom)
+  }, [defaultUom, selectedUom])
+
+  // Prefer state; fall back synchronously so first paint doesn't use a null UOM
+  const effectiveUom = selectedUom || defaultUom
+
+  const quantityPricing = product?.quantity_pricing as QuantityPricing | undefined
+  const quantityPricingEnabled = isQuantityPricingEnabled(quantityPricing)
 
   const currentUom = useMemo(() => {
     if (!product?.uoms || !Array.isArray(product.uoms) || product.uoms.length === 0) return null
-    if (selectedUom) {
-      return product.uoms.find((u: any) => u.uom === selectedUom) || product.uoms[0]
+    if (!effectiveUom) return null
+    const key = normalizeUomKey(effectiveUom)
+    // Exact UOM only — do not fall back to uoms[0] (wrong stock/price for selected unit)
+    return product.uoms.find((u: any) => normalizeUomKey(u?.uom) === key) || null
+  }, [product?.uoms, effectiveUom])
+
+  // Preview-only sell price: quantity_pricing when enabled; otherwise legacy UOM/list rate
+  const quantityPrice = useMemo(
+    () =>
+      resolveQuantityPrice({
+        quantityPricing,
+        selectedUom: effectiveUom,
+        qty: quantity,
+      }),
+    [quantityPricing, effectiveUom, quantity]
+  )
+
+  const fallbackRate = useMemo(() => {
+    // When QP is enabled, ignore top-level rate / price_list_rate snapshots
+    if (quantityPricingEnabled) {
+      if (currentUom?.price_list_rate != null) {
+        const uomRate = Number(currentUom.price_list_rate)
+        if (Number.isFinite(uomRate) && uomRate > 0) return uomRate
+      }
+      return 0
     }
-    return product.uoms[0]
-  }, [product?.uoms, selectedUom])
-
-  const currentRate = useMemo(() => {
-    if (currentUom?.price_list_rate) return currentUom.price_list_rate
-    if (product?.price_list_rate) return product.price_list_rate
-    if (product?.rate) return product.rate
+    if (currentUom?.price_list_rate != null) {
+      const uomRate = Number(currentUom.price_list_rate)
+      if (Number.isFinite(uomRate) && uomRate > 0) return uomRate
+    }
+    if (product?.price_list_rate != null) {
+      const listRate = Number(product.price_list_rate)
+      if (Number.isFinite(listRate) && listRate > 0) return listRate
+    }
     return 0
-  }, [currentUom, product])
+  }, [currentUom, product, quantityPricingEnabled])
 
-  const totalPrice = currentRate * quantity
+  const sellPrice = quantityPrice?.sellPrice ?? fallbackRate
+  const baseRate = quantityPrice?.baseRate ?? fallbackRate
+  const showStrikethrough = quantityPrice?.showStrikethrough ?? false
+  // Local calculation is preview only; once in cart, charged rate comes from cart API
+  const chargedUnitRate =
+    cartItem && Number(cartItem.rate) > 0 ? Number(cartItem.rate) : sellPrice
+  const previewTotal = sellPrice * quantity
+  const chargedTotal = chargedUnitRate * (cartItem?.qty ?? quantity)
+
+  const stockForSelectedUom = useMemo(() => {
+    const fromUom = Number(currentUom?.actual_qty_based_on_uom)
+    if (Number.isFinite(fromUom)) return fromUom
+    // Only use product-level stock when no UOM-specific stock exists and we have no UOM list
+    if (!product?.uoms?.length) {
+      const fromProduct = Number(product?.actual_qty)
+      return Number.isFinite(fromProduct) ? fromProduct : null
+    }
+    return null
+  }, [currentUom, product?.actual_qty, product?.uoms?.length])
 
   const applyQuantityToCart = useCallback(
-    async (targetQty: number, options?: { openDrawerOnFirstAdd?: boolean }) => {
+    async (
+      targetQty: number,
+      options?: { openDrawerOnFirstAdd?: boolean; uomOverride?: string | null }
+    ) => {
       if (!user || !product || syncInFlightRef.current) return
 
-      if (!currentRate || currentRate <= 0) {
-        console.error(`Cannot sync item ${product.item_code}: Invalid rate (${currentRate})`)
+      const qty = Math.max(0, Math.floor(targetQty))
+      const uom =
+        options?.uomOverride ||
+        effectiveUom ||
+        product.default_sales_uom ||
+        product.uom ||
+        product.stock_uom
+      const notePayload = note.trim() ? { custom_quotation_item_details: note.trim() } : {}
+
+      // Preview rate only — cart API response rate is the source of truth after add/update.
+      const previewRate =
+        resolveQuantityPrice({
+          quantityPricing: product.quantity_pricing,
+          selectedUom: uom,
+          qty: Math.max(1, qty),
+        })?.sellPrice ?? fallbackRate
+
+      if (!Number.isFinite(previewRate) || previewRate <= 0) {
+        console.error(`Cannot sync item ${product.item_code}: Invalid preview rate (${previewRate})`)
         return
       }
 
-      const qty = Math.max(0, Math.floor(targetQty))
-      const uom = selectedUom || product.uom || product.stock_uom
-      const notePayload = note.trim() ? { custom_quotation_item_details: note.trim() } : {}
+      if (!uom) {
+        console.error(`Cannot sync item ${product.item_code}: Missing UOM`)
+        return
+      }
+
+      if (!resolvedWarehouse) {
+        console.error(`Cannot sync item ${product.item_code}: Missing warehouse`)
+        return
+      }
 
       syncInFlightRef.current = true
       skipCartSyncRef.current = true
@@ -141,6 +240,7 @@ export default function ProductDetailPage() {
           }
           await updateItem(line.name, {
             qty,
+            uom,
             ...notePayload,
           })
           setQuantity(qty)
@@ -157,7 +257,8 @@ export default function ProductDetailPage() {
         await addItem({
           item_code: product.item_code,
           qty,
-          rate: currentRate,
+          // Sent only because cart API requires a rate field; backend cart rate is final.
+          rate: previewRate,
           warehouse: resolvedWarehouse,
           uom,
           ...notePayload,
@@ -178,8 +279,8 @@ export default function ProductDetailPage() {
     [
       user,
       product,
-      currentRate,
-      selectedUom,
+      fallbackRate,
+      effectiveUom,
       note,
       cart?.items?.length,
       resolvedWarehouse,
@@ -228,6 +329,13 @@ export default function ProductDetailPage() {
     void applyQuantityToCart(quantity, { openDrawerOnFirstAdd: true })
   }
 
+  const handleUomChange = (nextUom: string) => {
+    setSelectedUom(nextUom)
+    if (resolveCartLine() || cartItem) {
+      void applyQuantityToCart(quantity, { uomOverride: nextUom })
+    }
+  }
+
   if (isLoading) {
     return (
       <div className="container mx-auto px-4 py-8">
@@ -252,6 +360,17 @@ export default function ProductDetailPage() {
       </div>
     )
   }
+
+  const perUnit = effectiveUom || ""
+  const lowestTierMinQty =
+    quantityPrice && quantityPrice.tiers.length > 0
+      ? Math.min(...quantityPrice.tiers.map((t) => Number(t.min_qty)))
+      : null
+  const qtyBelowLowestTier =
+    quantityPricingEnabled &&
+    lowestTierMinQty != null &&
+    Number.isFinite(lowestTierMinQty) &&
+    quantity < lowestTierMinQty
 
   return (
     <div className="container mx-auto px-4 py-8">
@@ -325,21 +444,79 @@ export default function ProductDetailPage() {
             )}
           </div>
 
-
-          {/* Price */}
+          {/* Price — quantity_pricing preview when enabled */}
           <Card className="p-6 bg-primary/5 rounded-2xl border-primary/20">
             {(() => {
+              if (quantityPricingEnabled && quantityPrice && sellPrice > 0) {
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-baseline gap-3 flex-wrap">
+                      {showStrikethrough ? (
+                        <>
+                          <span className="text-xl text-muted-foreground line-through">
+                            {formatPrice(baseRate, user?.defaultCurrency)}
+                          </span>
+                          <span className="text-4xl font-black text-primary">
+                            {formatPrice(sellPrice, user?.defaultCurrency)}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-4xl font-black text-primary">
+                          {formatPrice(sellPrice, user?.defaultCurrency)}
+                        </span>
+                      )}
+                      {perUnit ? <span className="text-muted-foreground">per {perUnit}</span> : null}
+                    </div>
+                    {cartItem && Number(cartItem.rate) > 0 && Number(cartItem.rate) !== sellPrice && (
+                      <p className="text-xs text-muted-foreground">
+                        Cart charged rate: {formatPrice(Number(cartItem.rate), user?.defaultCurrency)}{" "}
+                        (final)
+                      </p>
+                    )}
+                    {qtyBelowLowestTier && (
+                      <p className="text-xs text-muted-foreground">
+                        Showing base rate — qty is below the lowest pricing tier.
+                      </p>
+                    )}
+                    {stockForSelectedUom != null && (
+                      <p className="text-sm text-muted-foreground">
+                        Stock: {stockForSelectedUom} {perUnit}
+                      </p>
+                    )}
+                  </div>
+                )
+              }
+
+              if (quantityPricingEnabled && !quantityPrice) {
+                return (
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-foreground">
+                      No quantity pricing for {perUnit || "this UOM"}.{" "}
+                      {sellPrice > 0
+                        ? `Showing ${formatPrice(sellPrice, user?.defaultCurrency)}.`
+                        : "Price unavailable for this unit."}
+                    </p>
+                    {stockForSelectedUom != null && (
+                      <p className="text-sm text-muted-foreground">
+                        Stock: {stockForSelectedUom} {perUnit}
+                      </p>
+                    )}
+                  </div>
+                )
+              }
+
               const display = getPriceDisplay({
-                basePrice: Number(currentRate ?? 0),
+                basePrice: Number(sellPrice ?? 0),
                 currency: user?.defaultCurrency,
                 marginInfo: product.customer_price_margin,
               })
-              const perUnit = selectedUom || product.uom || product.stock_uom || ""
 
               if (display.kind === "hidden") {
                 return (
                   <div>
-                    <p className="text-sm text-muted-foreground">Pricing available on request. Please contact us for a quote.</p>
+                    <p className="text-sm text-muted-foreground">
+                      Pricing available on request. Please contact us for a quote.
+                    </p>
                   </div>
                 )
               }
@@ -356,63 +533,106 @@ export default function ProductDetailPage() {
               }
 
               return (
-                <div className="flex items-baseline gap-3">
-                  <span className="text-4xl font-black text-primary">{display.label}</span>
-                  {perUnit ? <span className="text-muted-foreground">per {perUnit}</span> : null}
+                <div className="space-y-2">
+                  <div className="flex items-baseline gap-3">
+                    <span className="text-4xl font-black text-primary">{display.label}</span>
+                    {perUnit ? <span className="text-muted-foreground">per {perUnit}</span> : null}
+                  </div>
+                  {stockForSelectedUom != null && (
+                    <p className="text-sm text-muted-foreground">
+                      Stock: {stockForSelectedUom} {perUnit}
+                    </p>
+                  )}
                 </div>
               )
             })()}
           </Card>
 
-          {/* UOM Selector */}
+          {/* UOM Selector — list/stock from uoms[]; price from quantity_pricing when enabled */}
           {product.uoms && product.uoms.length > 1 && (
             <div className="space-y-3">
               <Label className="text-base font-bold">Select Unit of Measurement</Label>
               <RadioGroup
-                value={selectedUom || product.uom}
-                onValueChange={setSelectedUom}
+                value={effectiveUom || undefined}
+                onValueChange={handleUomChange}
                 className="space-y-2"
               >
-                {product.uoms.map((uom: any) => (
-                  <motion.div
-                    key={uom.uom}
-                    whileHover={{ scale: 1.02 }}
-                    className="flex items-center space-x-3 p-4 border-2 rounded-xl hover:border-primary/50 hover:bg-primary/5 transition-all cursor-pointer"
-                  >
-                    <RadioGroupItem value={uom.uom} id={uom.uom} />
-                    <Label htmlFor={uom.uom} className="flex-1 cursor-pointer flex justify-between items-center">
-                      <div>
-                        <span className="font-bold">{uom.uom}</span>
-                        {uom.conversion_factor !== 1 && (
-                          <span className="text-xs text-muted-foreground ml-2">
-                            (Conversion: {uom.conversion_factor}x)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-right">
-                        {(() => {
-                          const display = getPriceDisplay({
-                            basePrice: Number(uom.price_list_rate ?? 0),
-                            currency: user?.defaultCurrency,
-                            marginInfo: product.customer_price_margin,
-                          })
-                          const label =
-                            display.kind === "hidden"
-                              ? "Price on Request"
-                              : display.kind === "range"
-                                ? `${display.minLabel} - ${display.maxLabel}`
-                                : display.label
-                          return <div className="font-bold text-lg">{label}</div>
-                        })()}
-                      </div>
-                    </Label>
-                  </motion.div>
-                ))}
+                {product.uoms.map((uom: any) => {
+                  const qpRow = getQuantityPricingRow(quantityPricing, uom.uom)
+                  const uomSellPrice = quantityPricingEnabled && qpRow
+                    ? getTierRate(qpRow.tiers, quantity, Number(qpRow.base_rate) || 0)
+                    : Number(uom.price_list_rate ?? 0)
+                  const uomBaseRate =
+                    quantityPricingEnabled && qpRow
+                      ? Number(qpRow.base_rate) || 0
+                      : Number(uom.price_list_rate ?? 0)
+                  const uomStrike =
+                    quantityPricingEnabled &&
+                    !!qpRow &&
+                    uomSellPrice < uomBaseRate &&
+                    uomBaseRate > 0
+                  const stockQty = Number(uom.actual_qty_based_on_uom)
+
+                  return (
+                    <motion.div
+                      key={uom.uom}
+                      whileHover={{ scale: 1.02 }}
+                      className="flex items-center space-x-3 p-4 border-2 rounded-xl hover:border-primary/50 hover:bg-primary/5 transition-all cursor-pointer"
+                    >
+                      <RadioGroupItem value={uom.uom} id={uom.uom} />
+                      <Label
+                        htmlFor={uom.uom}
+                        className="flex-1 cursor-pointer flex justify-between items-center gap-3"
+                      >
+                        <div>
+                          <span className="font-bold">{uom.uom}</span>
+                          {uom.conversion_factor !== 1 && (
+                            <span className="text-xs text-muted-foreground ml-2">
+                              (Conversion: {uom.conversion_factor}x)
+                            </span>
+                          )}
+                          {Number.isFinite(stockQty) && (
+                            <p className="text-xs text-muted-foreground mt-1">
+                              Stock: {stockQty}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          {uomStrike ? (
+                            <div className="flex items-baseline justify-end gap-2">
+                              <span className="text-sm text-muted-foreground line-through">
+                                {formatPrice(uomBaseRate, user?.defaultCurrency)}
+                              </span>
+                              <span className="font-bold text-lg">
+                                {formatPrice(uomSellPrice, user?.defaultCurrency)}
+                              </span>
+                            </div>
+                          ) : (
+                            (() => {
+                              const display = getPriceDisplay({
+                                basePrice: uomSellPrice,
+                                currency: user?.defaultCurrency,
+                                marginInfo: product.customer_price_margin,
+                              })
+                              const label =
+                                display.kind === "hidden"
+                                  ? "Price on Request"
+                                  : display.kind === "range"
+                                    ? `${display.minLabel} - ${display.maxLabel}`
+                                    : display.label
+                              return <div className="font-bold text-lg">{label}</div>
+                            })()
+                          )}
+                        </div>
+                      </Label>
+                    </motion.div>
+                  )
+                })}
               </RadioGroup>
             </div>
           )}
 
-          {/* Quantity Selector - type in box, Enter or blur to apply; Arrow Up/Down to change */}
+          {/* Quantity Selector */}
           <div className="space-y-3">
             <Label className="text-base font-bold">Quantity</Label>
             <div className="flex items-center gap-4">
@@ -467,10 +687,59 @@ export default function ProductDetailPage() {
                 </Button>
               </div>
               <div className="text-lg">
-                Total: <span className="font-black text-primary text-xl">{formatPrice(totalPrice, user?.defaultCurrency)}</span>
+                {cartItem ? (
+                  <>
+                    Line total:{" "}
+                    <span className="font-black text-primary text-xl">
+                      {formatPrice(chargedTotal, user?.defaultCurrency)}
+                    </span>
+                    {previewTotal !== chargedTotal && (
+                      <span className="block text-xs text-muted-foreground mt-1">
+                        Preview at qty {quantity}: {formatPrice(previewTotal, user?.defaultCurrency)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    Total:{" "}
+                    <span className="font-black text-primary text-xl">
+                      {formatPrice(previewTotal, user?.defaultCurrency)}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
+
+          {/* Tier table from quantity_pricing */}
+          {quantityPricingEnabled &&
+            Array.isArray(quantityPricing?.uoms) &&
+            quantityPricing.uoms.length > 0 && (
+              <Card className="p-5 bg-muted/30 rounded-xl">
+                <h3 className="font-bold mb-3">Quantity pricing</h3>
+                <div className="space-y-3 text-sm">
+                  {quantityPricing.uoms.map((row) => {
+                    const tiers = sortTiersAscending(row.tiers)
+                    if (tiers.length === 0) return null
+                    return (
+                      <div key={row.uom}>
+                        <p className="font-semibold mb-1">{row.uom}</p>
+                        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                          {tiers.map((tier, idx) => (
+                            <li key={`${row.uom}-${tier.min_qty}-${idx}`}>
+                              {formatTierRangeLabel(tiers, idx)}:{" "}
+                              <span className="font-medium text-foreground">
+                                {formatPrice(Number(tier.rate) || 0, user?.defaultCurrency)}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )
+                  })}
+                </div>
+              </Card>
+            )}
 
           {/* Add Note */}
           <div className="space-y-3">
@@ -491,7 +760,7 @@ export default function ProductDetailPage() {
             size="lg"
             className="w-full text-lg h-14 rounded-xl font-bold cursor-pointer"
             onClick={handleAddToCart}
-            disabled={isSyncing}
+            disabled={isSyncing || (!cartItem && sellPrice <= 0) || !resolvedWarehouse}
             variant={cartItem ? "outline" : "default"}
           >
             {isSyncing ? (
@@ -500,9 +769,13 @@ export default function ProductDetailPage() {
                 {cartItem ? "Updating..." : "Adding..."}
               </span>
             ) : cartItem ? (
-              `In Cart - ${formatPrice(totalPrice, user?.defaultCurrency)}`
+              `In Cart - ${formatPrice(chargedTotal, user?.defaultCurrency)}`
+            ) : sellPrice <= 0 ? (
+              "Price unavailable"
+            ) : !resolvedWarehouse ? (
+              "Warehouse required"
             ) : (
-              `Add to Cart - ${formatPrice(totalPrice, user?.defaultCurrency)}`
+              `Add to Cart - ${formatPrice(previewTotal, user?.defaultCurrency)}`
             )}
           </Button>
 
@@ -550,7 +823,6 @@ export default function ProductDetailPage() {
               </div>
             </Card>
           )}
-
         </motion.div>
       </div>
     </div>

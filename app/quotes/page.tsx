@@ -11,7 +11,7 @@ import { toLocalISODate, toLocalISODateDaysAgo } from "@/lib/utils/date"
 import { motion } from "framer-motion"
 import { Calendar, CheckCircle, Clock, FileText, XCircle } from "lucide-react"
 import Link from "next/link"
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useState } from "react"
 
 const PRESETS = [
   { label: "Last 7 days", days: 7 },

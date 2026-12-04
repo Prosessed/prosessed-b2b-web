@@ -147,7 +147,10 @@ export default function ReturnRequestsPage() {
   })
   const { data: searchData, isLoading: isSearchingItems } = useSearch(itemSearchTerm, 1, 12)
 
-  const returnRequests = data?.return_requests ?? []
+  const returnRequests = useMemo(
+    () => data?.return_requests ?? [],
+    [data?.return_requests]
+  )
   const pagination = data?.pagination
   const hasPreviousPage = page > 1 && (pagination?.has_previous_page ?? page > 1)
   const hasNextPage = pagination?.has_next_page ?? false

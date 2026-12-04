@@ -24,7 +24,7 @@ export function useItemGroupTree(includeDisabled = false) {
       if (!user) return []
 
       const response = await apiClient.request<{ message: ItemGroupNode[] }>(
-        `/api/method/prosessed_orderit.orderit.get_complete_item_group_tree?include_disabled=${includeDisabled}`,
+        `/api/method/prosessed_orderit.orderit.get_complete_item_group_tree?include_disabled=${includeDisabled}&customer=${encodeURIComponent(user.customerId)}`,
         {
           method: "GET",
         },
