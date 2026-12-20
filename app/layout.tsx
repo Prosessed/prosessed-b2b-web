@@ -1,6 +1,5 @@
 import type React from "react"
 import type { Metadata } from "next"
-import { Epilogue } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
 import { Toaster } from "sonner"
 import { Navigation } from "@/components/navigation"
@@ -15,15 +14,8 @@ import { BrandProvider } from "@/components/brand-provider"
 import { getTenantFromRequest } from "@/lib/brand/resolve"
 import { buildTenantThemeCss } from "@/lib/brand/theme-css"
 import { ibmPlexSans } from "@/lib/fonts/ibm-plex-sans"
+import { epilogue } from "@/lib/fonts/epilogue"
 import "./globals.css"
-
-// Only used by tenants that pick it; no preload so other sites never download it.
-const epilogue = Epilogue({
-  subsets: ["latin"],
-  variable: "--font-epilogue",
-  display: "swap",
-  preload: false,
-})
 
 // Exactly the metadata the app had before white-labeling.
 const ORIGINAL_METADATA: Metadata = {
