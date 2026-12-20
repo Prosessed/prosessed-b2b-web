@@ -17,18 +17,44 @@ const PUBLIC_ROUTES = [
   "/terms",
 ]
 
+/** Real app routes that require a session. Unknown paths render the 404 page. */
+const PROTECTED_PREFIXES = [
+  "/products",
+  "/orders",
+  "/cart",
+  "/quotes",
+  "/return-requests",
+  "/statements",
+  "/account",
+  "/my-accounts",
+  "/my-invoices",
+  "/sales-orders",
+  "/category",
+]
+
+const isPublicRoute = (pathname: string) => PUBLIC_ROUTES.includes(pathname)
+
+const isProtectedPath = (pathname: string) => {
+  if (isPublicRoute(pathname)) return false
+  if (pathname === "/") return true
+  return PROTECTED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  )
+}
+
 export function AuthGuard({ children }: { children: ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth()
   const router = useRouter()
   const pathname = usePathname()
+  const requiresAuth = isProtectedPath(pathname)
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated && !PUBLIC_ROUTES.includes(pathname)) {
+    if (!isLoading && !isAuthenticated && requiresAuth) {
       router.push("/login")
     }
-  }, [isLoading, isAuthenticated, pathname, router])
+  }, [isLoading, isAuthenticated, requiresAuth, router])
 
-  if (isLoading) {
+  if (isLoading && requiresAuth) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-4">
@@ -41,8 +67,8 @@ export function AuthGuard({ children }: { children: ReactNode }) {
     )
   }
 
-  // Allow access to public routes or authenticated users
-  if (isAuthenticated || PUBLIC_ROUTES.includes(pathname)) {
+  // Public routes, authenticated users, or unknown routes (404)
+  if (isAuthenticated || isPublicRoute(pathname) || !requiresAuth) {
     return <>{children}</>
   }
 

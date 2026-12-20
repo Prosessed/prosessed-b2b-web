@@ -11,6 +11,11 @@ const eslintConfig = [
       "out/**",
       "build/**",
       "next-env.d.ts",
+      // Design references and one-off CSS conversion scripts are not part of the app.
+      "design/**",
+      "public/design/**",
+      "scripts/**",
+      ".tmp/**",
     ],
   },
   {

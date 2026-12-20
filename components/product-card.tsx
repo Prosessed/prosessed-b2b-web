@@ -8,7 +8,6 @@ import { getApiBaseUrl } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
-import { useCartDrawer } from "@/lib/cart/drawer-context"
 import { toPlainText } from "@/lib/utils/html"
 import { getDisplayImageUrl } from "@/lib/utils/image-url"
 import { parseTags } from "@/lib/utils/tags"
@@ -19,6 +18,7 @@ import { Loader2, Minus, Plus } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
+import { toast } from "sonner"
 import { useWarehousesByCustomerBranch } from "@/lib/api/hooks"
 
 interface ProductCardProps {
@@ -57,7 +57,6 @@ export function ProductCard({
   const displayUnit = unit || "unit"
   const tagList = parseTags(tags)
   const { cart, addItem, updateItem, removeItem } = useCartContext()
-  const { openDrawer } = useCartDrawer()
   const { user } = useAuth()
   const { data: warehousesData } = useWarehousesByCustomerBranch()
   const [isMutating, setIsMutating] = useState(false)
@@ -73,7 +72,6 @@ export function ProductCard({
   // First-time add: add 1 quantity, then stepper (- [box] +) appears
   const handleAddOne = useCallback(async () => {
     if (!user) return
-    const shouldAutoOpenCart = (cart?.items?.length ?? 0) === 0
     const itemRate = (rate && rate > 0) ? rate : (price && price > 0 ? price : 0)
     if (!itemRate || itemRate <= 0) return
     setIsMutating(true)
@@ -85,16 +83,13 @@ export function ProductCard({
         warehouse: resolvedWarehouse,
         uom: displayUnit,
       })
-      await new Promise((r) => setTimeout(r, 100))
-      if (shouldAutoOpenCart) {
-        openDrawer()
-      }
     } catch (e) {
       console.error("Failed to add item:", e)
+      toast.error(e instanceof Error ? e.message : "Could not add item to cart.")
     } finally {
       setIsMutating(false)
     }
-  }, [cart?.items?.length, id, price, rate, displayUnit, user, resolvedWarehouse, addItem, openDrawer])
+  }, [id, price, rate, displayUnit, user, resolvedWarehouse, addItem])
 
   const increment = useCallback(async () => {
     if (!user || !cartItem) return

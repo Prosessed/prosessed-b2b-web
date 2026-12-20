@@ -46,18 +46,36 @@ export const validateOrderitSession = async (): Promise<boolean> => {
   }
 }
 
+const SETTINGS_TTL_MS = 60_000
+let settingsCache: { value: OrderitSettings | null; at: number } | null = null
+let settingsInFlight: Promise<OrderitSettings | null> | null = null
+
 /**
- * Fetch OrderIT settings once (per auth) before product APIs.
- * Always fetches fresh (no cache) so flags stay up-to-date.
+ * Fetch OrderIT settings before product APIs.
+ * Short TTL + in-flight dedupe so catalogue/tagged/most-bought don't triple the call.
  */
 export const fetchOrderitSettings = async (): Promise<OrderitSettings | null> => {
-  try {
-    const response = await requestOrderitSettings()
-    return parseOrderitSettingsResponse(response)
-  } catch (err) {
-    if (err instanceof ApiError && err.status === 401) throw err
-    return null
+  const now = Date.now()
+  if (settingsCache && now - settingsCache.at < SETTINGS_TTL_MS) {
+    return settingsCache.value
   }
+  if (settingsInFlight) return settingsInFlight
+
+  settingsInFlight = (async () => {
+    try {
+      const response = await requestOrderitSettings()
+      const value = parseOrderitSettingsResponse(response)
+      settingsCache = { value, at: Date.now() }
+      return value
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) throw err
+      return null
+    } finally {
+      settingsInFlight = null
+    }
+  })()
+
+  return settingsInFlight
 }
 
 export type ProductRequestExtras = {

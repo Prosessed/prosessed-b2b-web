@@ -31,8 +31,19 @@ export default function QuoteDetailPage() {
     return q.order_items ?? []
   }, [quote])
 
+  // Only look up images for lines that don't already have one
   const itemCodes = useMemo(
-    () => quoteItems.map((item: any) => item?.item_code).filter(Boolean) as string[],
+    () =>
+      quoteItems
+        .filter((item: any) => {
+          const code = item?.item_code
+          if (!code) return false
+          const hasImage = Boolean(
+            item?.image || item?.image_url || item?.website_image || item?.thumbnail
+          )
+          return !hasImage
+        })
+        .map((item: any) => item.item_code) as string[],
     [quoteItems]
   )
   const { data: itemImageMap = {} } = useItemImageMap(itemCodes)

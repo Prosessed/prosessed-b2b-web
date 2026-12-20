@@ -2,7 +2,7 @@
 
 import { useAuth } from "@/lib/auth/context"
 import useSWR from "swr"
-import { apiClient } from "./client"
+import { ApiError, apiClient } from "./client"
 import {
   appendOrderitToSearchParams,
   fetchOrderitSettings,
@@ -69,120 +69,174 @@ export interface UseItemsParams {
   /** true = in stock only; false = include out of stock; undefined = follow OrderIT settings only */
   inStockOnly?: boolean | null
   qty?: number
+  /** When false, skip the request (SWR key is null). Default true. */
+  enabled?: boolean
+}
+
+export type FetchCatalogueCardPageArgs = {
+  customerId: string
+  companyName?: string | null
+  warehouse?: string | null
+  page: number
+  page_size?: number
+  item_group?: string
+  filterByBrand?: string | string[]
+  sortByQty?: "asc" | "desc"
+  inStockOnly?: boolean | null
+  search_term?: string
+  is_search?: boolean
+  qty?: number
+}
+
+/** Shared listing fetch (SWR + Top-selling parallel prefetch). */
+export const fetchCatalogueCardPage = async (args: FetchCatalogueCardPageArgs) => {
+  let filterByBrand: string | string[] | undefined = args.filterByBrand
+  if (Array.isArray(filterByBrand) && filterByBrand.length === 0) {
+    filterByBrand = undefined
+  }
+
+  const hasGroup = Boolean(args.item_group?.trim())
+  const endpoint = hasGroup
+    ? "/api/method/prosessed_orderit.orderit.get_items_from_item_group_vtwo"
+    : "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v2"
+
+  const settings = await fetchOrderitSettings()
+  const warehouse = args.warehouse || ""
+
+  const baseBody: Record<string, unknown> = {
+    item_group: hasGroup ? args.item_group : undefined,
+    customer: args.customerId,
+    warehouse,
+    company: args.companyName,
+    page: args.page || 1,
+    page_size: args.page_size || 20,
+    search_term: args.search_term,
+    is_search: args.is_search || false,
+    filterByBrand: filterByBrand,
+    qty: args.qty || 1.0,
+  }
+  if (args.sortByQty === "asc" || args.sortByQty === "desc") {
+    baseBody.sortByQty = args.sortByQty
+  }
+  if (args.inStockOnly === true) {
+    baseBody.inStockOnly = 1
+  } else if (args.inStockOnly === false) {
+    baseBody.inStockOnly = 0
+  }
+
+  const body = mergeOrderitIntoBody(baseBody, settings, {
+    inStockOnlyOverride:
+      args.inStockOnly === true ? true : args.inStockOnly === false ? false : undefined,
+    sortByQty:
+      args.sortByQty === "asc" || args.sortByQty === "desc" ? args.sortByQty : undefined,
+  })
+
+  const extraParams = new URLSearchParams()
+  const resolvedInStockOnly =
+    args.inStockOnly === true
+      ? "1"
+      : args.inStockOnly === false
+        ? "0"
+        : settings && isTruthyOne((settings as any).show_in_stock_only)
+          ? "1"
+          : "0"
+  extraParams.set("inStockOnly", resolvedInStockOnly)
+  if (resolvedInStockOnly === "1") {
+    extraParams.set("warehouse", String(warehouse || ""))
+    if (!(args.sortByQty === "asc" || args.sortByQty === "desc")) {
+      extraParams.set("sortByRecommended", "1")
+    }
+  }
+  const endpointWithParams = extraParams.toString() ? `${endpoint}?${extraParams}` : endpoint
+
+  const response = await apiClient.request<any>(endpointWithParams, {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+
+  const raw = response?.message || response
+  const items: any[] = Array.isArray(raw)
+    ? raw
+    : Array.isArray(raw?.items)
+      ? raw.items
+      : Array.isArray(raw?.data)
+        ? raw.data
+        : Array.isArray(raw?.item_list)
+          ? raw.item_list
+          : Array.isArray(response?.items)
+            ? response.items
+            : []
+  const totalRecords =
+    typeof raw?.total_records === "number"
+      ? raw.total_records
+      : typeof raw?.totalRecords === "number"
+        ? raw.totalRecords
+        : typeof response?.total_records === "number"
+          ? response.total_records
+          : undefined
+
+  const page = args.page || 1
+  const pageSize = args.page_size || 20
+  const derivedPagination =
+    typeof totalRecords === "number"
+      ? {
+          total_records: totalRecords,
+          has_next_page: page * pageSize < totalRecords,
+        }
+      : undefined
+
+  const existingMessage =
+    response?.message && typeof response.message === "object" && !Array.isArray(response.message)
+      ? response.message
+      : undefined
+  const pagination = existingMessage?.pagination ?? raw?.pagination ?? derivedPagination
+  const normalizedMessage = {
+    ...(existingMessage as any),
+    items: existingMessage?.items ?? items,
+    pagination,
+    brands: existingMessage?.brands ?? raw?.brands,
+  }
+
+  return {
+    ...response,
+    items,
+    total_records: response?.total_records ?? raw?.total_records ?? totalRecords,
+    message: normalizedMessage,
+  }
 }
 
 export function useItems(params: UseItemsParams) {
   const { user } = useAuth()
 
   const { data: warehousesData } = useWarehousesByCustomerBranch()
-  const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
+  // Prefer session warehouse so the catalogue key is ready as soon as auth is —
+  // do not put branch-API warehouse in the SWR key (that delayed + double-fetched).
+  const resolvedWarehouse =
+    user?.defaultWarehouse || warehousesData?.default_warehouse || ""
 
-  const key = user ? ["items", params, user.customerId, resolvedWarehouse] : null
+  const key =
+    user && params.enabled !== false
+      ? ["items", "card-v3", params, user.customerId]
+      : null
 
   return useSWR(
     key,
     async () => {
       if (!user) return null
-
-      // Format filterByBrand - can be array or string
-      let filterByBrand: string | string[] | undefined = params.filterByBrand
-      if (Array.isArray(filterByBrand) && filterByBrand.length === 0) {
-        filterByBrand = undefined
-      }
-
-      const endpoint = params.item_group
-        ? "/api/method/prosessed_orderit.orderit.get_items_from_item_group_vtwo"
-        : "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v2"
-
-      const settings = await fetchOrderitSettings()
-
-      const baseBody: Record<string, unknown> = {
-        item_group: params.item_group,
-        customer: user.customerId,
-        warehouse: resolvedWarehouse,
-        company: user.companyName,
+      return fetchCatalogueCardPage({
+        customerId: user.customerId,
+        companyName: user.companyName,
+        warehouse: user.defaultWarehouse || warehousesData?.default_warehouse || resolvedWarehouse || "",
         page: params.page || 1,
         page_size: params.page_size || 20,
+        item_group: params.item_group,
+        filterByBrand: params.filterByBrand,
+        sortByQty: params.sortByQty,
+        inStockOnly: params.inStockOnly,
         search_term: params.search_term,
-        is_search: params.is_search || false,
-        filterByBrand: filterByBrand,
-        qty: params.qty || 1.0,
-      }
-      // sortByQty only when product page selects price low/high (asc/desc); otherwise recommended via merge
-      if (params.sortByQty === "asc" || params.sortByQty === "desc") {
-        baseBody.sortByQty = params.sortByQty
-      }
-      if (params.inStockOnly === true) {
-        baseBody.inStockOnly = 1
-      } else if (params.inStockOnly === false) {
-        baseBody.inStockOnly = 0
-      }
-
-      const body = mergeOrderitIntoBody(baseBody, settings, {
-        // Do not apply in-stock filter from portal settings on initial load; only when user explicitly sets it
-        inStockOnlyOverride:
-          params.inStockOnly === true ? true : params.inStockOnly === false ? false : undefined,
-        sortByQty:
-          params.sortByQty === "asc" || params.sortByQty === "desc" ? params.sortByQty : undefined,
+        is_search: params.is_search,
+        qty: params.qty,
       })
-
-      const extraParams = new URLSearchParams()
-      const resolvedInStockOnly =
-        params.inStockOnly === true
-          ? "1"
-          : params.inStockOnly === false
-            ? "0"
-            : settings && isTruthyOne((settings as any).show_in_stock_only)
-              ? "1"
-              : "0"
-      extraParams.set("inStockOnly", resolvedInStockOnly)
-      if (resolvedInStockOnly === "1") {
-        extraParams.set("warehouse", String(resolvedWarehouse || ""))
-        if (!(params.sortByQty === "asc" || params.sortByQty === "desc")) {
-          extraParams.set("sortByRecommended", "1")
-        }
-      }
-      const endpointWithParams = extraParams.toString() ? `${endpoint}?${extraParams}` : endpoint
-
-      const response = await apiClient.request<any>(endpointWithParams, {
-        method: "POST",
-        body: JSON.stringify(body),
-      })
-
-      // Normalize response so UI can rely on message.items + message.pagination
-      const raw = response?.message || response
-      const items = Array.isArray(raw?.items) ? raw.items : []
-      const totalRecords =
-        typeof raw?.total_records === "number"
-          ? raw.total_records
-          : typeof raw?.totalRecords === "number"
-            ? raw.totalRecords
-            : undefined
-
-      const page = params.page || 1
-      const pageSize = params.page_size || 20
-      const derivedPagination =
-        typeof totalRecords === "number"
-          ? {
-              total_records: totalRecords,
-              has_next_page: page * pageSize < totalRecords,
-            }
-          : undefined
-
-      const existingMessage = response?.message && typeof response.message === "object" ? response.message : undefined
-      const normalizedMessage = {
-        ...(existingMessage as any),
-        items: existingMessage?.items ?? raw?.items ?? items,
-        pagination: existingMessage?.pagination ?? raw?.pagination ?? derivedPagination,
-        brands: existingMessage?.brands ?? raw?.brands,
-      }
-
-      return {
-        ...response,
-        items: response?.items ?? raw?.items ?? items,
-        total_records: response?.total_records ?? raw?.total_records ?? totalRecords,
-        message: normalizedMessage,
-      }
     },
     {
       revalidateOnFocus: false,
@@ -207,7 +261,8 @@ export function useSearch(
 ) {
   const { user } = useAuth()
   const { data: warehousesData } = useWarehousesByCustomerBranch()
-  const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
+  const resolvedWarehouse =
+    user?.defaultWarehouse || warehousesData?.default_warehouse || ""
 
   const key =
     user && term && term.length >= 2
@@ -219,7 +274,6 @@ export function useSearch(
           user.customerId,
           options?.sortByQty,
           options?.inStockOnly,
-          resolvedWarehouse,
         ]
       : null
 
@@ -228,11 +282,13 @@ export function useSearch(
     async () => {
       if (!user || !term || term.length < 2) return null
       const settings = await fetchOrderitSettings()
+      const warehouse =
+        user.defaultWarehouse || warehousesData?.default_warehouse || resolvedWarehouse || ""
 
       const baseBody: Record<string, unknown> = {
         search_key: term,
         customer: user.customerId,
-        warehouse: resolvedWarehouse,
+        warehouse,
         company: user.companyName,
         include_item_details: true,
         page: page,
@@ -258,7 +314,7 @@ export function useSearch(
               : "0"
       extraParams.set("inStockOnly", resolvedInStockOnly)
       if (resolvedInStockOnly === "1") {
-        extraParams.set("warehouse", String(resolvedWarehouse || ""))
+        extraParams.set("warehouse", String(warehouse || ""))
         if (!(options?.sortByQty === "asc" || options?.sortByQty === "desc")) {
           extraParams.set("sortByRecommended", "1")
         }
@@ -294,6 +350,86 @@ export function useSearch(
   )
 }
 
+/**
+ * Broad Item-name matches (same idea as ERP Item list search).
+ * One get_list call — fills Similar when search_items under-returns.
+ * Note: concurrent get_list on PDP can 417 (rate limit); we retry instead of
+ * swallowing the error as an empty list.
+ */
+export function useItemNameMatches(term: string, limit: number = 40) {
+  const { user } = useAuth()
+  const normalized = term.trim()
+  const key =
+    user && normalized.length >= 2
+      ? ["item-name-matches", normalized.toLowerCase(), limit, user.customerId]
+      : null
+
+  return useSWR(
+    key,
+    async () => {
+      if (!user || normalized.length < 2) return []
+      const like = `%${normalized}%`
+      const maxAttempts = 4
+      let lastError: unknown = null
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 350 * attempt))
+        }
+        try {
+          const response = await apiClient.request<{ message?: unknown } | unknown>(
+            "/api/method/frappe.client.get_list",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                doctype: "Item",
+                // Do not request website_image — Item get_list returns 417 DataError
+                fields: ["name", "item_name", "image", "item_group", "brand"],
+                filters: [["disabled", "=", 0]],
+                or_filters: [
+                  ["item_name", "like", like],
+                  ["name", "like", like],
+                ],
+                limit_page_length: limit,
+                order_by: "modified desc",
+              }),
+            }
+          )
+          const rows =
+            (response as { message?: unknown })?.message ?? response
+          return Array.isArray(rows) ? rows : []
+        } catch (err) {
+          lastError = err
+          const status = err instanceof ApiError ? err.status : 0
+          // Busy / rate-limited — retry. Anything else falls through.
+          if (status === 417 || status === 429 || status === 502 || status === 503) {
+            continue
+          }
+          if (process.env.NODE_ENV === "development") {
+            console.warn(
+              `[Item name matches] get_list failed for "${normalized}"`,
+              err
+            )
+          }
+          return []
+        }
+      }
+      if (process.env.NODE_ENV === "development") {
+        console.warn(
+          `[Item name matches] get_list exhausted retries for "${normalized}"`,
+          lastError
+        )
+      }
+      return []
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30_000,
+      revalidateIfStale: false,
+      shouldRetryOnError: false,
+    }
+  )
+}
+
 export interface UseMostBoughtItemsParams {
   time_frame?: string
   min_purchase_count?: number
@@ -305,51 +441,374 @@ export interface UseMostBoughtItemsParams {
   warehouse?: string
 }
 
+const isUsableItemDetail = (detail: unknown): detail is Record<string, unknown> => {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return false
+  const row = detail as Record<string, unknown>
+  const code = String(row.item_code ?? row.name ?? "").trim()
+  const name = String(row.item_name ?? "").trim()
+  return Boolean(code || name)
+}
+
+const detailFromItemDoc = (
+  doc: Record<string, unknown>,
+  itemCode: string
+): Record<string, unknown> => {
+  const code = String(doc.name ?? doc.item_code ?? itemCode).trim() || itemCode
+  return {
+    ...doc,
+    item_code: code,
+    item_name: String(doc.item_name ?? doc.name ?? code),
+    image: typeof doc.image === "string" ? doc.image : undefined,
+    stock_uom: String(doc.stock_uom ?? "Unit"),
+    item_group: String(doc.item_group ?? ""),
+    brand: String(doc.brand ?? ""),
+  }
+}
+
+/**
+ * Some SKUs (e.g. P-05656) crash get_item_details with HTTP 417 while still
+ * existing in Item / search. Fall back so the PDP is not a hard 404.
+ */
+const fetchItemDetailsFallback = async (
+  itemCode: string,
+  user: { customerId: string; companyName?: string | null; defaultWarehouse?: string | null },
+  warehouse: string
+): Promise<Record<string, unknown> | null> => {
+  // 1) Exact Item doc
+  try {
+    const response = await apiClient.request<any>("/api/method/frappe.client.get", {
+      method: "POST",
+      body: JSON.stringify({ doctype: "Item", name: itemCode }),
+    })
+    const doc = (response?.message ?? response) as Record<string, unknown> | null
+    if (doc && typeof doc === "object" && !Array.isArray(doc)) {
+      const code = String(doc.name ?? doc.item_code ?? "").trim()
+      if (code && code.toLowerCase() === itemCode.toLowerCase()) {
+        return detailFromItemDoc(doc, itemCode)
+      }
+    }
+  } catch {
+    /* try search */
+  }
+
+  // 2) search_items by item code (catalogue may still list the SKU)
+  try {
+    const settings = await fetchOrderitSettings()
+    const body = mergeOrderitIntoBody(
+      {
+        search_key: itemCode,
+        customer: user.customerId,
+        warehouse,
+        company: user.companyName,
+        include_item_details: true,
+        page: 1,
+        page_size: 20,
+      },
+      settings,
+      { inStockOnlyOverride: false }
+    )
+    const response = await apiClient.request<any>(
+      "/api/method/prosessed_orderit.orderit.search_items?inStockOnly=0",
+      { method: "POST", body: JSON.stringify(body) }
+    )
+    const payload = response?.message || response
+    const items: unknown[] = Array.isArray(payload?.items)
+      ? payload.items
+      : Array.isArray(payload)
+        ? payload
+        : []
+    const match = items.find((row) => {
+      if (!row || typeof row !== "object") return false
+      const code = String(
+        (row as Record<string, unknown>).item_code ??
+          (row as Record<string, unknown>).name ??
+          ""
+      )
+        .trim()
+        .toLowerCase()
+      return code === itemCode.toLowerCase()
+    }) as Record<string, unknown> | undefined
+    if (match) return detailFromItemDoc(match, itemCode)
+  } catch {
+    /* give up */
+  }
+
+  return null
+}
+
 export function useItemDetails(itemCode: string | null, qty: number = 1) {
   const { user } = useAuth()
   const { data: warehousesData } = useWarehousesByCustomerBranch()
   const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
 
+  const normalizedCode = (() => {
+    if (!itemCode) return null
+    try {
+      return decodeURIComponent(String(itemCode)).trim() || null
+    } catch {
+      return String(itemCode).trim() || null
+    }
+  })()
+
   // Don't include qty in key to avoid refetching on quantity change - price calculation happens client-side
-  const key = user && itemCode ? ["itemDetails", itemCode, user.customerId, resolvedWarehouse] : null
+  const key =
+    user && normalizedCode
+      ? ["itemDetails", "v2", normalizedCode, user.customerId, resolvedWarehouse]
+      : null
 
   return useSWR(
     key,
     async () => {
-      if (!user || !itemCode) return null
+      if (!user || !normalizedCode) return null
 
-      const response = await apiClient.request<any>("/api/method/prosessed_orderit.orderit.get_item_details", {
-        method: "POST",
-        body: JSON.stringify({
-          item_code: itemCode,
+      const requestBodies = [
+        {
+          item_code: normalizedCode,
           customer: user.customerId,
-          qty: qty,
+          qty,
           warehouse: resolvedWarehouse,
           company: user.companyName,
-        }),
-      })
-      console.log(`[Item Details API] POST /api/method/prosessed_orderit.orderit.get_item_details - Item: ${itemCode} - Status: OK`)
-      console.log(`[Item Details API] Response structure:`, {
-        hasMessage: !!response?.message,
-        hasItemCode: !!response?.item_code,
-        messageItemCode: response?.message?.item_code,
-        directItemCode: response?.item_code,
-        rate: response?.rate || response?.message?.rate,
-        price_list_rate: response?.price_list_rate || response?.message?.price_list_rate
-      })
-      // Handle both wrapped (message) and direct response structures
-      return response?.message || response
+        },
+        // Some OrderIT builds 417 when warehouse/company is wrong for one SKU
+        {
+          item_code: normalizedCode,
+          customer: user.customerId,
+          qty,
+        },
+      ]
+
+      let lastError: unknown = null
+      for (const body of requestBodies) {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (attempt > 0) {
+            await new Promise((r) => setTimeout(r, 280 * attempt))
+          }
+          try {
+            const response = await apiClient.request<any>(
+              "/api/method/prosessed_orderit.orderit.get_item_details",
+              { method: "POST", body: JSON.stringify(body) }
+            )
+            const detail = response?.message ?? response
+            if (isUsableItemDetail(detail)) {
+              if (process.env.NODE_ENV === "development") {
+                console.log(
+                  `[Item Details API] OK for ${normalizedCode}`,
+                  { item_code: detail.item_code, item_name: detail.item_name }
+                )
+              }
+              return detail
+            }
+          } catch (err) {
+            lastError = err
+            const status = err instanceof ApiError ? err.status : 0
+            if (status !== 417 && status !== 429 && status !== 502 && status !== 503) {
+              break
+            }
+          }
+        }
+      }
+
+      const fallback = await fetchItemDetailsFallback(
+        normalizedCode,
+        user,
+        resolvedWarehouse
+      )
+      if (fallback) {
+        if (process.env.NODE_ENV === "development") {
+          console.warn(
+            `[Item Details API] get_item_details failed for ${normalizedCode}; using Item/search fallback`,
+            lastError
+          )
+        }
+        return fallback
+      }
+
+      if (lastError) throw lastError
+      return null
     },
     {
       revalidateOnFocus: false,
       keepPreviousData: false, // Don't keep previous data when itemCode changes
+      shouldRetryOnError: false,
     },
   )
 }
 
 /**
- * Fetch catalog images for line items when order/quote APIs omit `image`.
- * Display-only; failures leave placeholders and never block the parent page.
+ * All selling Pricing Rules for an item (Offers rail).
+ * `get_item_details` usually returns only the winning rule for the current qty;
+ * Promotional Schemes generate multiple Pricing Rules that we list here for display.
+ */
+export function useItemPricingRules(itemCode: string | null) {
+  const { user } = useAuth()
+  const { data: warehousesData } = useWarehousesByCustomerBranch()
+  const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
+  const key =
+    user && itemCode
+      ? (["itemPricingRules", itemCode, user.customerId, user.companyName, resolvedWarehouse] as const)
+      : null
+
+  return useSWR(
+    key,
+    async () => {
+      if (!user || !itemCode) return [] as Record<string, unknown>[]
+
+      const hydrateRules = async (rows: Record<string, unknown>[]) => {
+        const names = rows
+          .map((row) => String(row.name || "").trim())
+          .filter(Boolean)
+        if (names.length === 0) return rows
+
+        const hydrated = await Promise.all(
+          names.map(async (name) => {
+            try {
+              const response = await apiClient.request<any>("/api/method/frappe.client.get", {
+                method: "POST",
+                body: JSON.stringify({ doctype: "Pricing Rule", name }),
+              })
+              const doc = response?.message ?? response
+              return doc && typeof doc === "object" ? (doc as Record<string, unknown>) : null
+            } catch {
+              return null
+            }
+          })
+        )
+
+        return rows.map((row, index) => {
+          const full = hydrated[index]
+          return full ? { ...row, ...full } : row
+        })
+      }
+
+      const collectFromDetails = async () => {
+        // Probe several qtys so min_qty slabs (2 / 5 / 10) surface their rules.
+        const qtys = [1, 2, 5, 10]
+        const batches = await Promise.all(
+          qtys.map(async (qty) => {
+            try {
+              const response = await apiClient.request<any>(
+                "/api/method/prosessed_orderit.orderit.get_item_details",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    item_code: itemCode,
+                    customer: user.customerId,
+                    qty,
+                    warehouse: resolvedWarehouse,
+                    company: user.companyName,
+                  }),
+                }
+              )
+              return response?.message || response
+            } catch {
+              return null
+            }
+          })
+        )
+        const byId = new Map<string, Record<string, unknown>>()
+        const nameOnly = new Set<string>()
+        for (const detail of batches) {
+          if (!detail || typeof detail !== "object") continue
+          const candidates = [
+            (detail as { pricing_rule_details?: unknown }).pricing_rule_details,
+            (detail as { pricing_rules?: unknown }).pricing_rules,
+          ]
+          for (const candidate of candidates) {
+            if (typeof candidate === "string") {
+              candidate
+                .split(",")
+                .map((part) => part.trim())
+                .filter(Boolean)
+                .forEach((name) => nameOnly.add(name))
+              continue
+            }
+            if (!Array.isArray(candidate)) continue
+            for (const row of candidate) {
+              if (typeof row === "string") {
+                const name = row.trim()
+                if (name) nameOnly.add(name)
+                continue
+              }
+              if (!row || typeof row !== "object") continue
+              const record = row as Record<string, unknown>
+              const id = String(record.name || record.title || "").trim()
+              if (!id || byId.has(id)) continue
+              byId.set(id, record)
+            }
+          }
+        }
+
+        for (const name of nameOnly) {
+          if (byId.has(name)) continue
+          byId.set(name, { name })
+        }
+
+        return hydrateRules([...byId.values()])
+      }
+
+      try {
+        const response = await apiClient.request<any>("/api/method/frappe.client.get_list", {
+          method: "POST",
+          body: JSON.stringify({
+            doctype: "Pricing Rule",
+            fields: [
+              "name",
+              "title",
+              "min_qty",
+              "min_amt",
+              "discount_percentage",
+              "discount_amount",
+              "price_or_product_discount",
+              "rate_or_discount",
+              "free_item",
+              "free_qty",
+              "same_item",
+              "uom",
+              "promotional_scheme",
+              "currency",
+              "company",
+            ],
+            filters: [
+              ["disable", "=", 0],
+              ["selling", "=", 1],
+              ["Pricing Rule Item", "item_code", "=", itemCode],
+            ],
+            limit_page_length: 50,
+          }),
+        })
+        const rows = response?.message ?? response
+        if (Array.isArray(rows) && rows.length > 0) {
+          const full = await hydrateRules(rows as Record<string, unknown>[])
+          if (process.env.NODE_ENV === "development") {
+            console.log(`[Item Pricing Rules] ${itemCode}: ${full.length} via get_list`)
+          }
+          return full
+        }
+      } catch (err) {
+        // Portal roles may lack Pricing Rule read — fall back to qty probes.
+        if (process.env.NODE_ENV === "development") {
+          console.warn(`[Item Pricing Rules] get_list failed for ${itemCode}`, err)
+        }
+      }
+
+      const probed = await collectFromDetails()
+      if (process.env.NODE_ENV === "development") {
+        console.log(`[Item Pricing Rules] ${itemCode}: ${probed.length} via qty probe`)
+      }
+      return probed
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 30_000,
+    }
+  )
+}
+
+/**
+ * Resolve catalog images for line items that omit `image`.
+ * - Pass only codes that already lack an image (callers should filter).
+ * - One batched Item `get_list` (not N× get_item_details).
+ * - Codes with no Item.image are omitted → UI keeps default placeholder.
  */
 export function useItemImageMap(itemCodes: string[]) {
   const { user } = useAuth()
@@ -358,39 +817,49 @@ export function useItemImageMap(itemCodes: string[]) {
   ).sort()
   const key =
     user && uniqueCodes.length > 0
-      ? ["itemImageMap", uniqueCodes.join("|"), user.customerId, user.companyName]
+      ? ["itemImageMap", uniqueCodes.join("|"), user.customerId]
       : null
 
   return useSWR(
     key,
     async () => {
-      if (!user) return {} as Record<string, string | string[] | null>
+      if (!user || uniqueCodes.length === 0) {
+        return {} as Record<string, string | string[] | null>
+      }
 
-      const entries = await Promise.all(
-        uniqueCodes.map(async (itemCode) => {
-          try {
-            const response = await apiClient.request<any>(
-              "/api/method/prosessed_orderit.orderit.get_item_details",
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  item_code: itemCode,
-                  customer: user.customerId,
-                  qty: 1,
-                  warehouse: user.defaultWarehouse || "",
-                  company: user.companyName,
-                }),
-              }
-            )
-            const detail = response?.message || response
-            return [itemCode, detail?.image ?? null] as const
-          } catch {
-            return [itemCode, null] as const
+      try {
+        const response = await apiClient.request<{ message?: unknown } | unknown>(
+          "/api/method/frappe.client.get_list",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              doctype: "Item",
+              fields: ["name", "image"],
+              filters: [["name", "in", uniqueCodes]],
+              limit_page_length: uniqueCodes.length,
+            }),
           }
-        })
-      )
+        )
+        const rows = (response as { message?: unknown })?.message ?? response
+        const map: Record<string, string | string[] | null> = {}
+        if (!Array.isArray(rows)) return map
 
-      return Object.fromEntries(entries) as Record<string, string | string[] | null>
+        for (const row of rows as Array<Record<string, unknown>>) {
+          const code = typeof row.name === "string" ? row.name.trim() : ""
+          if (!code) continue
+          const image = row.image
+          // Only store real images — missing stays unset so placeholder is used
+          if (typeof image === "string" && image.trim()) {
+            map[code] = image.trim()
+          } else if (Array.isArray(image) && image.length > 0) {
+            map[code] = image
+          }
+        }
+        return map
+      } catch {
+        // Failures leave placeholders; never block the page
+        return {} as Record<string, string | string[] | null>
+      }
     },
     {
       revalidateOnFocus: false,
@@ -399,12 +868,508 @@ export function useItemImageMap(itemCodes: string[]) {
   )
 }
 
+export type TopSellingItemRow = {
+  item_code: string
+  item_name?: string
+  total_qty?: number
+  total_amount?: number
+  image?: string
+  [key: string]: unknown
+}
+
+const normalizeTopSellingRows = (raw: unknown): TopSellingItemRow[] => {
+  const asRows = (value: unknown): unknown[] => {
+    if (Array.isArray(value)) return value
+    if (!value || typeof value !== "object") return []
+    const o = value as Record<string, unknown>
+    if (Array.isArray(o.items)) return o.items
+    if (Array.isArray(o.data)) return o.data
+    if (Array.isArray(o.top_selling_items)) return o.top_selling_items
+    if (Array.isArray(o.message)) return o.message
+    if (o.message && typeof o.message === "object") {
+      return asRows(o.message)
+    }
+    return []
+  }
+
+  const out: TopSellingItemRow[] = []
+  for (const row of asRows(raw)) {
+    if (!row || typeof row !== "object") continue
+    const r = row as Record<string, unknown>
+    const itemCode = String(r.item_code ?? r.itemCode ?? "").trim()
+    const docName = String(r.name ?? "").trim()
+    const itemName = String(r.item_name ?? r.item_name_in_cart ?? "").trim()
+    // Item.name is the item_code in this ERP (e.g. P-06105). Prefer item_code, else name.
+    const code = itemCode || docName
+    if (!code) continue
+    const qty = Number(
+      r.total_qty ??
+        r.sold_qty ??
+        r.qty_sold ??
+        r.sold_last_month ??
+        r.qty_sold_last_month ??
+        r.last_month_sold ??
+        r.purchase_count ??
+        r.qty
+    )
+    out.push({
+      ...r,
+      item_code: code,
+      item_name: itemName || (docName && docName !== code ? docName : "") || code,
+      total_qty: Number.isFinite(qty) && qty > 0 ? qty : undefined,
+      total_amount: Number(r.total_amount ?? r.amount) || undefined,
+      image: typeof r.image === "string" ? r.image : undefined,
+      sold_last_month: Number.isFinite(qty) && qty > 0 ? qty : undefined,
+    })
+  }
+  return out
+}
+
+/**
+ * Top selling items (6-month sales window).
+ * Prefer `get_top_selling_items*`; if missing/empty use customer
+ * `top_selling_items` (Account page) then `get_most_bought_items_vtwo`.
+ */
+export function useTopSellingItems(enabled: boolean = true) {
+  const { user } = useAuth()
+  const { data: warehousesData } = useWarehousesByCustomerBranch()
+  const key = user && enabled ? ["topSellingItems", "v3", user.customerId] : null
+
+  return useSWR(
+    key,
+    async (): Promise<TopSellingItemRow[]> => {
+      if (!user) return []
+
+      const warehouse =
+        user.defaultWarehouse || warehousesData?.default_warehouse || ""
+
+      const methods = [
+        "prosessed_orderit.orderit.get_top_selling_items",
+        "prosessed_orderit.orderit.get_top_selling_items_vtwo",
+        "prosessed_orderit.orderit.get_top_selling_item",
+      ]
+
+      for (const method of methods) {
+        const path = `/api/method/${method}`
+        const params = new URLSearchParams({
+          customer_id: user.customerId,
+          time_frame: "6 months",
+        })
+        if (user.companyName) params.set("company", user.companyName)
+        if (warehouse) params.set("warehouse", warehouse)
+
+        try {
+          const response = await apiClient.request<any>(`${path}?${params}`, {
+            method: "GET",
+          })
+          const items = normalizeTopSellingRows(response?.message ?? response)
+          if (items.length > 0) return items
+        } catch {
+          /* try POST */
+        }
+
+        try {
+          const response = await apiClient.request<any>(path, {
+            method: "POST",
+            body: JSON.stringify({
+              customer_id: user.customerId,
+              customer: user.customerId,
+              company: user.companyName,
+              warehouse,
+              time_frame: "6 months",
+            }),
+          })
+          const items = normalizeTopSellingRows(response?.message ?? response)
+          if (items.length > 0) return items
+        } catch {
+          /* try next method */
+        }
+      }
+
+      // Same payload as Account → "Top selling items"
+      try {
+        const response = await apiClient.request<any>(
+          `/api/method/prosessed_orderit.orderit.get_customer_details?customer_id=${encodeURIComponent(user.customerId)}`,
+          { method: "GET" }
+        )
+        const details = response?.message ?? response
+        const fromCustomer = normalizeTopSellingRows(
+          (details as { top_selling_items?: unknown })?.top_selling_items
+        )
+        if (fromCustomer.length > 0) return fromCustomer
+      } catch {
+        /* try most-bought */
+      }
+
+      // Known working OrderIT top-sales feed (6 months). Skip portal
+      // in-stock-only so an empty/late warehouse cannot wipe the list.
+      try {
+        const settings = await fetchOrderitSettings()
+        const body = mergeOrderitIntoBody(
+          {
+            customer_id: user.customerId,
+            time_frame: "6 months",
+            min_purchase_count: 1,
+            page: 1,
+            page_size: 100,
+            warehouse,
+          },
+          settings,
+          { inStockOnlyOverride: false }
+        )
+        const response = await apiClient.request<any>(
+          "/api/method/prosessed_orderit.orderit.get_most_bought_items_vtwo",
+          {
+            method: "POST",
+            body: JSON.stringify(body),
+          }
+        )
+        const msg = response?.message
+        const raw = Array.isArray(msg?.items)
+          ? msg.items
+          : Array.isArray(msg?.data)
+            ? msg.data
+            : Array.isArray(response?.items)
+              ? response.items
+              : Array.isArray(msg)
+                ? msg
+                : response
+        return normalizeTopSellingRows(raw)
+      } catch {
+        return []
+      }
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 60_000,
+    }
+  )
+}
+
+export type PromoSchemeItemMeta = {
+  item_code: string
+  buy: number
+  free: number
+  offered: boolean
+  free_item?: string
+  item_name?: string
+  image?: string
+  item_group?: string
+  brand?: string
+  stock_uom?: string
+}
+
+const isProductSchemeRule = (r: Record<string, unknown>): boolean => {
+  const freeQty = Number(r.free_qty)
+  const same = r.same_item === 1 || r.same_item === true || r.same_item === "1"
+  const kind = String(r.price_or_product_discount || "")
+  const hasFreeItem = Boolean(String(r.free_item || "").trim())
+  return (
+    same ||
+    (Number.isFinite(freeQty) && freeQty > 0) ||
+    hasFreeItem ||
+    /product/i.test(kind) ||
+    Boolean(String(r.promotional_scheme || "").trim())
+  )
+}
+
+const absorbSchemeItem = (
+  byCode: Map<string, PromoSchemeItemMeta>,
+  code: string,
+  rule: Record<string, unknown>
+) => {
+  const itemCode = code.trim()
+  if (!itemCode) return
+  const buy = Math.max(1, Number(rule.min_qty) || 1)
+  const free = Math.max(0, Number(rule.free_qty) || 0)
+  const freeItem = String(rule.free_item || "").trim()
+  const same = rule.same_item === 1 || rule.same_item === true || rule.same_item === "1"
+  const offered = Boolean(freeItem) && !same
+  const prev = byCode.get(itemCode)
+  if (prev) {
+    byCode.set(itemCode, {
+      ...prev,
+      buy: buy < prev.buy ? buy : prev.buy,
+      free: free > 0 ? free : prev.free,
+      offered: prev.offered || offered,
+      free_item: prev.free_item || freeItem || undefined,
+    })
+    return
+  }
+  byCode.set(itemCode, {
+    item_code: itemCode,
+    buy,
+    free: free > 0 ? free : same ? 1 : 0,
+    offered,
+    free_item: freeItem || undefined,
+  })
+}
+
+/**
+ * Resolve scheme meta for specific item codes (same Pricing Rule lookup as item detail).
+ * Used to catch items like P-00057 when the bulk Pricing Rule list misses them.
+ */
+export function useSchemeMetaForItemCodes(
+  itemCodes: string[],
+  enabled: boolean
+) {
+  const { user } = useAuth()
+  const unique = Array.from(
+    new Set(itemCodes.map((c) => String(c || "").trim()).filter(Boolean))
+  )
+    .sort()
+    .slice(0, 40)
+  const key =
+    user && enabled && unique.length > 0
+      ? ["schemeMetaForCodes", user.customerId, unique.join("|")]
+      : null
+
+  return useSWR(
+    key,
+    async (): Promise<PromoSchemeItemMeta[]> => {
+      if (!user || unique.length === 0) return []
+
+      const out: PromoSchemeItemMeta[] = []
+      const CHUNK = 6
+      for (let i = 0; i < unique.length; i += CHUNK) {
+        const slice = unique.slice(i, i + CHUNK)
+        const batch = await Promise.all(
+          slice.map(async (itemCode) => {
+            try {
+              const response = await apiClient.request<any>(
+                "/api/method/frappe.client.get_list",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    doctype: "Pricing Rule",
+                    fields: [
+                      "name",
+                      "title",
+                      "min_qty",
+                      "free_qty",
+                      "same_item",
+                      "free_item",
+                      "price_or_product_discount",
+                      "promotional_scheme",
+                    ],
+                    filters: [
+                      ["disable", "=", 0],
+                      ["selling", "=", 1],
+                      ["Pricing Rule Item", "item_code", "=", itemCode],
+                    ],
+                    limit_page_length: 10,
+                  }),
+                }
+              )
+              const rows = response?.message ?? response
+              if (!Array.isArray(rows) || rows.length === 0) return null
+              const rule = (rows as Record<string, unknown>[]).find(isProductSchemeRule)
+              if (!rule) return null
+              const buy = Math.max(1, Number(rule.min_qty) || 1)
+              const free = Math.max(0, Number(rule.free_qty) || 0)
+              const freeItem = String(rule.free_item || "").trim()
+              const same =
+                rule.same_item === 1 ||
+                rule.same_item === true ||
+                rule.same_item === "1"
+              return {
+                item_code: itemCode,
+                buy,
+                free: free > 0 ? free : same ? 1 : 0,
+                offered: Boolean(freeItem) && !same,
+                free_item: freeItem || undefined,
+              } satisfies PromoSchemeItemMeta
+            } catch {
+              return null
+            }
+          })
+        )
+        for (const row of batch) {
+          if (row) out.push(row)
+        }
+      }
+      return out
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 60_000,
+    }
+  )
+}
+
+/**
+ * Item codes with active product schemes / free-item offers from Pricing Rule.
+ * Loaded only when Schemes & offers filters are on.
+ * Hydrates rule docs (same path as item detail) so portal roles without
+ * Pricing Rule Item list permission still resolve item codes.
+ */
+export function usePromotionalSchemeItems(enabled: boolean) {
+  const { user } = useAuth()
+  const key = user && enabled ? ["promoSchemeItems", "v2", user.customerId, user.companyName] : null
+
+  return useSWR(
+    key,
+    async (): Promise<PromoSchemeItemMeta[]> => {
+      if (!user) return []
+
+      let rules: Record<string, unknown>[] = []
+      try {
+        const response = await apiClient.request<any>("/api/method/frappe.client.get_list", {
+          method: "POST",
+          body: JSON.stringify({
+            doctype: "Pricing Rule",
+            fields: [
+              "name",
+              "title",
+              "min_qty",
+              "free_qty",
+              "same_item",
+              "free_item",
+              "price_or_product_discount",
+              "promotional_scheme",
+              "company",
+              "apply_on",
+            ],
+            filters: [
+              ["disable", "=", 0],
+              ["selling", "=", 1],
+            ],
+            limit_page_length: 100,
+          }),
+        })
+        const rows = response?.message ?? response
+        if (Array.isArray(rows)) {
+          rules = (rows as Record<string, unknown>[]).filter(isProductSchemeRule)
+        }
+      } catch {
+        return []
+      }
+
+      if (rules.length === 0) return []
+
+      const byCode = new Map<string, PromoSchemeItemMeta>()
+      const names = rules
+        .map((r) => String(r.name || "").trim())
+        .filter(Boolean)
+        .slice(0, 60)
+
+      // Hydrate full Pricing Rule docs (includes `items` child) — works for portal roles
+      const CHUNK = 8
+      for (let i = 0; i < names.length; i += CHUNK) {
+        const slice = names.slice(i, i + CHUNK)
+        const docs = await Promise.all(
+          slice.map(async (name) => {
+            try {
+              const response = await apiClient.request<any>("/api/method/frappe.client.get", {
+                method: "POST",
+                body: JSON.stringify({ doctype: "Pricing Rule", name }),
+              })
+              const doc = response?.message ?? response
+              return doc && typeof doc === "object" ? (doc as Record<string, unknown>) : null
+            } catch {
+              return null
+            }
+          })
+        )
+        for (let j = 0; j < slice.length; j++) {
+          const doc = docs[j]
+          const fallback = rules.find((r) => String(r.name || "") === slice[j]) || {}
+          const rule = doc ? { ...fallback, ...doc } : fallback
+          if (!isProductSchemeRule(rule)) continue
+
+          const childItems = Array.isArray(rule.items) ? rule.items : []
+          if (childItems.length > 0) {
+            for (const child of childItems) {
+              if (!child || typeof child !== "object") continue
+              const c = child as Record<string, unknown>
+              absorbSchemeItem(byCode, String(c.item_code ?? c.item ?? ""), rule)
+            }
+            continue
+          }
+
+          // Some rules store a single item_code on the parent
+          const direct = String(rule.item_code || "").trim()
+          if (direct) absorbSchemeItem(byCode, direct, rule)
+        }
+      }
+
+      // Fast path if get failed: Pricing Rule Item list (when permitted)
+      if (byCode.size === 0) {
+        try {
+          const response = await apiClient.request<any>("/api/method/frappe.client.get_list", {
+            method: "POST",
+            body: JSON.stringify({
+              doctype: "Pricing Rule Item",
+              fields: ["parent", "item_code"],
+              filters: [["parent", "in", names]],
+              limit_page_length: 500,
+            }),
+          })
+          const rows = response?.message ?? response
+          if (Array.isArray(rows)) {
+            const ruleByName = new Map(rules.map((r) => [String(r.name || ""), r]))
+            for (const row of rows as Array<{ parent?: string; item_code?: string }>) {
+              const parent = String(row.parent || "").trim()
+              const rule = ruleByName.get(parent)
+              if (!rule) continue
+              absorbSchemeItem(byCode, String(row.item_code || ""), rule)
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+
+      const codes = [...byCode.keys()]
+      if (codes.length === 0) return []
+
+      try {
+        const response = await apiClient.request<any>("/api/method/frappe.client.get_list", {
+          method: "POST",
+          body: JSON.stringify({
+            doctype: "Item",
+            fields: ["name", "item_name", "image", "item_group", "brand", "stock_uom"],
+            filters: [["name", "in", codes]],
+            limit_page_length: codes.length,
+          }),
+        })
+        const rows = response?.message ?? response
+        if (Array.isArray(rows)) {
+          for (const row of rows as Record<string, unknown>[]) {
+            const code = String(row.name || "").trim()
+            const meta = byCode.get(code)
+            if (!meta) continue
+            byCode.set(code, {
+              ...meta,
+              item_name: String(row.item_name || meta.item_name || code),
+              image: typeof row.image === "string" ? row.image : meta.image,
+              item_group: String(row.item_group || meta.item_group || ""),
+              brand: String(row.brand || meta.brand || ""),
+              stock_uom: String(row.stock_uom || meta.stock_uom || "Unit"),
+            })
+          }
+        }
+      } catch {
+        /* display fields optional */
+      }
+
+      return [...byCode.values()]
+    },
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 60_000,
+    }
+  )
+}
+
 export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
   const { user } = useAuth()
   const { data: warehousesData } = useWarehousesByCustomerBranch()
-  const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
+  const resolvedWarehouse =
+    user?.defaultWarehouse || warehousesData?.default_warehouse || ""
 
-  const key = user && params ? ["mostBought", params, user.customerId, resolvedWarehouse] : null
+  // Warehouse omitted from key so this does not wait on / re-fire after branch API
+  const key = user && params ? ["mostBought", params, user.customerId] : null
 
   return useSWR(
     key,
@@ -419,6 +1384,12 @@ export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
       const url = "/api/method/prosessed_orderit.orderit.get_most_bought_items_vtwo"
 
       const settings = await fetchOrderitSettings()
+      const warehouse =
+        params.warehouse ||
+        user.defaultWarehouse ||
+        warehousesData?.default_warehouse ||
+        resolvedWarehouse ||
+        ""
 
       const baseBody: Record<string, unknown> = {
         customer_id: user.customerId,
@@ -427,7 +1398,7 @@ export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
         page: params.page || 1,
         page_size: params.page_size || 20,
         filterByBrand: filterByBrand,
-        warehouse: params.warehouse || resolvedWarehouse,
+        warehouse,
       }
       if (params.sortByQty === "asc" || params.sortByQty === "desc") {
         baseBody.sortByQty = params.sortByQty
@@ -446,7 +1417,7 @@ export function useMostBoughtItems(params?: UseMostBoughtItemsParams) {
       const extraParams = new URLSearchParams()
       if (params.inStockOnly === true) {
         extraParams.set("inStockOnly", "1")
-        extraParams.set("warehouse", String(params.warehouse || resolvedWarehouse || ""))
+        extraParams.set("warehouse", String(warehouse || ""))
         if (!(params.sortByQty === "asc" || params.sortByQty === "desc")) {
           extraParams.set("sortByRecommended", "1")
         }
@@ -581,7 +1552,11 @@ export function useSalesPersonOrders(params?: UseSalesPersonOrdersParams) {
   const { user } = useAuth()
   const page = params?.page ?? 1
   const pageSize = params?.pageSize ?? 20
-  const salesPerson = params?.salesPerson ?? user?.salesPerson ?? ""
+  // Customer portal: list by customer only. Passing sales_person can hide
+  // orders the customer just placed if the SO has no / different sales person.
+  const salesPerson = user?.isCustomer
+    ? ""
+    : (params?.salesPerson ?? user?.salesPerson ?? "")
   const startDate = params?.startDate ?? ""
   const endDate = params?.endDate ?? ""
 
@@ -600,6 +1575,7 @@ export function useSalesPersonOrders(params?: UseSalesPersonOrdersParams) {
         page: String(page),
         page_size: String(pageSize),
       })
+      // get_sales_person_orders matches Customer.name (id), not customer_name display.
       if (user.customerId) {
         search.set("customer_name", user.customerId)
       }
@@ -622,8 +1598,22 @@ export function useSalesPersonOrders(params?: UseSalesPersonOrdersParams) {
         sales_orders: orders,
       }
     },
-    { revalidateOnFocus: false }
+    {
+      revalidateOnFocus: true,
+      revalidateOnReconnect: true,
+      dedupingInterval: 2000,
+    }
   )
+}
+
+export async function fetchOrderDetailsOnce(orderId: string): Promise<unknown | null> {
+  const response = await apiClient.request<any>(
+    `/api/method/prosessed_orderit.orderit.get_order_details?order_id=${encodeURIComponent(orderId)}`,
+    {
+      method: "GET",
+    }
+  )
+  return response?.message ?? null
 }
 
 export function useOrderDetails(orderId: string | null) {
@@ -635,13 +1625,7 @@ export function useOrderDetails(orderId: string | null) {
     key,
     async () => {
       if (!user || !orderId) return null
-      const response = await apiClient.request<any>(
-        `/api/method/prosessed_orderit.orderit.get_order_details?order_id=${encodeURIComponent(orderId)}`,
-        {
-          method: "GET",
-        }
-      )
-      return response?.message ?? null
+      return fetchOrderDetailsOnce(orderId)
     },
     { revalidateOnFocus: false }
   )
@@ -740,7 +1724,8 @@ export interface UseTaggedItemsOptions {
 export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptions) {
   const { user } = useAuth()
   const { data: warehousesData } = useWarehousesByCustomerBranch()
-  const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
+  const resolvedWarehouse =
+    user?.defaultWarehouse || warehousesData?.default_warehouse || ""
   const page = options?.page || 1
   const pageSize = options?.page_size || 20
   const enabled = options?.enabled !== false
@@ -751,7 +1736,6 @@ export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptio
           "taggedItems",
           user.customerId,
           user.companyName,
-          warehouse ?? resolvedWarehouse,
           page,
           pageSize,
           options?.tag || "",
@@ -765,13 +1749,19 @@ export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptio
     async () => {
       if (!user) return null
       const settings = await fetchOrderitSettings()
+      const wh =
+        warehouse ||
+        user.defaultWarehouse ||
+        warehousesData?.default_warehouse ||
+        resolvedWarehouse ||
+        ""
 
       const params = new URLSearchParams({
         customer: user.customerId,
         qty: "1.0",
         company: user.companyName || "",
         sortQtyField: "actual",
-        warehouse: warehouse || resolvedWarehouse,
+        warehouse: wh,
         page: String(page),
         page_size: String(pageSize),
       })
@@ -815,7 +1805,15 @@ export function useTaggedItems(warehouse?: string, options?: UseTaggedItemsOptio
               : undefined
       const pagination =
         apiPagination && typeof apiPagination === "object"
-          ? apiPagination
+          ? {
+              ...apiPagination,
+              // Always stamp the requested page so keepPreviousData can't
+              // commit the previous page's rows under the next page key.
+              current_page:
+                typeof apiPagination.current_page === "number"
+                  ? apiPagination.current_page
+                  : page,
+            }
           : typeof totalRecords === "number"
             ? {
                 total_records: totalRecords,

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" fill="none" role="img" aria-hidden="true">
+  <!-- ground -->
+  <ellipse cx="100" cy="138" rx="58" ry="10" fill="#D8E4EA"/>
+  <!-- motion lines -->
+  <path d="M28 78h22M22 90h18M32 102h16" stroke="#F0A04B" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+  <path d="M150 72h22M160 86h18M154 100h16" stroke="#F0A04B" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+  <!-- box body -->
+  <g transform="translate(100 88) rotate(-8)">
+    <!-- back flaps -->
+    <path d="M-42-38 L-8-52 L28-38 L-8-22 Z" fill="#1F7A66"/>
+    <path d="M-8-52 L42-42 L42-8 L-8-22 Z" fill="#166B58"/>
+    <!-- open top -->
+    <path d="M-48-18 L-8-32 L42-18 L2-4 Z" fill="#2F9B82"/>
+    <!-- front -->
+    <path d="M-48-18 L2-4 L2 42 L-48 28 Z" fill="#3CB18F"/>
+    <!-- side -->
+    <path d="M2-4 L42-18 L42 28 L2 42 Z" fill="#2A9A7A"/>
+    <!-- rim -->
+    <path d="M-48-18 L2-4 L42-18" stroke="#1B6B58" stroke-width="2.5" stroke-linejoin="round"/>
+  </g>
+  <!-- zero badge -->
+  <circle cx="58" cy="78" r="18" fill="#F07828"/>
+  <text x="58" y="84" text-anchor="middle" font-family="system-ui,Segoe UI,sans-serif" font-size="18" font-weight="700" fill="#fff">0</text>
+</svg>

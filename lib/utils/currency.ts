@@ -33,17 +33,4 @@ export function formatPrice(
   return symbol === "$" ? `$${formatted}` : `${symbol}${formatted}`
 }
 
-export function formatDate(
-  dateStr: string | null | undefined,
-  options?: Intl.DateTimeFormatOptions
-): string {
-  if (!dateStr) return "—"
-  const d = new Date(dateStr)
-  if (Number.isNaN(d.getTime())) return "—"
-  return d.toLocaleDateString("en-US", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    ...options,
-  })
-}
+export { formatDate } from "@/lib/utils/date"

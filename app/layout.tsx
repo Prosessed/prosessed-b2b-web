@@ -1,7 +1,8 @@
 import type React from "react"
 import type { Metadata } from "next"
-import { Epilogue, Geist, Geist_Mono } from "next/font/google"
+import { Epilogue } from "next/font/google"
 import { Analytics } from "@vercel/analytics/next"
+import { Toaster } from "sonner"
 import { Navigation } from "@/components/navigation"
 import { Footer } from "@/components/footer"
 import { AuthProvider } from "@/lib/auth/context"
@@ -13,10 +14,9 @@ import { ThemeScript } from "@/components/theme-script"
 import { BrandProvider } from "@/components/brand-provider"
 import { getTenantFromRequest } from "@/lib/brand/resolve"
 import { buildTenantThemeCss } from "@/lib/brand/theme-css"
+import { ibmPlexSans } from "@/lib/fonts/ibm-plex-sans"
 import "./globals.css"
 
-const _geist = Geist({ subsets: ["latin"] })
-const _geistMono = Geist_Mono({ subsets: ["latin"] })
 // Only used by tenants that pick it; no preload so other sites never download it.
 const epilogue = Epilogue({
   subsets: ["latin"],
@@ -77,7 +77,9 @@ export default async function RootLayout({
   return (
     <html
       lang="en"
-      className={isDefaultTenant ? undefined : epilogue.variable}
+      className={[ibmPlexSans.variable, !isDefaultTenant ? epilogue.variable : ""]
+        .filter(Boolean)
+        .join(" ")}
       suppressHydrationWarning
     >
       <head>
@@ -90,11 +92,13 @@ export default async function RootLayout({
         <ThemeScript />
       </head>
       <body
-        className={
-          isDefaultTenant
-            ? "font-sans antialiased"
-            : "antialiased bg-background text-foreground"
-        }
+        className={[
+          ibmPlexSans.className,
+          "font-sans antialiased",
+          !isDefaultTenant ? "bg-background text-foreground" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
         <BrandProvider tenant={tenant}>
           <AuthProvider>
@@ -105,6 +109,7 @@ export default async function RootLayout({
                   {children}
                   <Footer />
                   <CartDrawer />
+                  <Toaster richColors position="top-center" />
                   <Analytics />
                 </AuthGuard>
               </CartDrawerProvider>
