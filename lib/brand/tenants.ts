@@ -28,7 +28,7 @@ export const tenants: TenantConfig[] = [
       faviconUrl: "/favicon.png",
       appleIconUrl: "/apple-icon.png",
       borderRadius: "0.5rem",
-      fontFamily: "Geist",
+      fontFamily: "IBM Plex Sans",
       colors: {
         primary: "oklch(0.52 0.18 145)",
         primaryForeground: "oklch(1 0 0)",
@@ -70,7 +70,7 @@ export const tenants: TenantConfig[] = [
       faviconUrl: "/favicon.png",
       appleIconUrl: "/apple-icon.png",
       borderRadius: "0.5rem",
-      fontFamily: "Geist",
+      fontFamily: "IBM Plex Sans",
       colors: {
         primary: "oklch(0.52 0.18 145)",
         primaryForeground: "oklch(1 0 0)",

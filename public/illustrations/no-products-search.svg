@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 160" fill="none" role="img" aria-hidden="true">
+  <!-- backdrop -->
+  <circle cx="96" cy="88" r="54" fill="#C8E8C2"/>
+  <!-- alert ticks -->
+  <path d="M88 28v10M100 24v12M112 28v10M78 36l6 8M122 36l-6 8" stroke="#1A1A1A" stroke-width="3" stroke-linecap="round"/>
+  <!-- bag -->
+  <path d="M62 58h68l-6 72H68L62 58Z" fill="#fff" stroke="#1A1A1A" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M78 58c0-14 8-24 18-24s18 10 18 24" stroke="#1A1A1A" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+  <!-- sad face -->
+  <ellipse cx="86" cy="92" rx="4" ry="5" fill="#1A1A1A"/>
+  <ellipse cx="108" cy="92" rx="4" ry="5" fill="#1A1A1A"/>
+  <path d="M90 112c6-6 16-6 22 0" stroke="#1A1A1A" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <!-- magnifier -->
+  <circle cx="138" cy="108" r="26" fill="#fff" stroke="#1A1A1A" stroke-width="4"/>
+  <circle cx="138" cy="108" r="18" fill="#F4F7F4"/>
+  <path d="M156 126l14 14" stroke="#1A1A1A" stroke-width="5" stroke-linecap="round"/>
+  <path d="M130 100l16 16M146 100l-16 16" stroke="#1A1A1A" stroke-width="4" stroke-linecap="round"/>
+</svg>

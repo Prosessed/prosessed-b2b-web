@@ -105,6 +105,10 @@ ${selector} {
   --sidebar-accent-foreground: ${colors.text};
   --sidebar-border: ${colors.border};
   --sidebar-ring: ${colors.primary};
+  --brand: ${colors.primary};
+  --brand-hover: color-mix(in srgb, ${colors.primary} 82%, #000);
+  --brand-soft: color-mix(in srgb, ${colors.primary} 10%, #fff);
+  --brand-line: color-mix(in srgb, ${colors.primary} 32%, #fff);
   --brand-primary: ${colors.primary};
   --brand-primary-foreground: ${colors.primaryForeground};
   --brand-secondary: ${colors.secondary};

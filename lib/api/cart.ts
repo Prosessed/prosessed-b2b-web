@@ -1,7 +1,45 @@
 "use client"
 
 import type { AuthUser } from "@/lib/auth/types"
-import { apiClient } from "./client"
+import { ApiError, apiClient } from "./client"
+
+type CartRetryOptions = {
+  /** Total attempts including the first. Default 4. */
+  attempts?: number
+  /** Base gap in ms; attempt n waits base * n. Default 280. */
+  baseDelayMs?: number
+}
+
+/** Frappe often returns 417 when the cart APIs are hit too hard — retry briefly. */
+const withCartRetry = async <T,>(
+  fn: () => Promise<T>,
+  options?: CartRetryOptions
+): Promise<T> => {
+  const maxAttempts = Math.max(1, options?.attempts ?? 4)
+  const baseDelayMs = options?.baseDelayMs ?? 280
+  let lastError: unknown
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, baseDelayMs * attempt))
+    }
+    try {
+      return await fn()
+    } catch (err) {
+      lastError = err
+      const status = err instanceof ApiError ? err.status : 0
+      if (status !== 417 && status !== 429 && status !== 502 && status !== 503) {
+        throw err
+      }
+    }
+  }
+  if (lastError instanceof ApiError && lastError.status === 417) {
+    throw new ApiError(
+      417,
+      "Server is busy updating the cart. Please try again."
+    )
+  }
+  throw lastError
+}
 
 /* =========================
    CART ITEM (REQUEST)
@@ -218,6 +256,54 @@ export interface CreateSalesOrderFromCartResponse {
 }
 
 /* =========================
+   API HELPERS
+========================= */
+
+/** Frappe may return the payload at top-level or under `message`. */
+export const unwrapCartApiPayload = (
+  response: unknown
+): Record<string, unknown> => {
+  if (!response || typeof response !== "object") return {}
+  const root = response as Record<string, unknown>
+  const nested = root.message
+  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+    const msg = nested as Record<string, unknown>
+    if (
+      "status" in msg ||
+      "quotation_id" in msg ||
+      "quotation" in msg ||
+      "order_id" in msg ||
+      "sales_order_id" in msg
+    ) {
+      return msg
+    }
+  }
+  return root
+}
+
+/**
+ * Cart APIs often return HTTP 200 with `{ status: "error", message: "..." }`
+ * (e.g. frozen customer). Treat that as a thrown Error so UI can toast it.
+ */
+export const assertCartApiOk = (
+  response: unknown,
+  fallback = "Cart request failed"
+): Record<string, unknown> => {
+  const payload = unwrapCartApiPayload(response)
+  if (payload.status === "error") {
+    const msg =
+      typeof payload.message === "string" && payload.message.trim()
+        ? payload.message.trim()
+        : fallback
+    throw new Error(msg)
+  }
+  return payload
+}
+
+/** Ask OrderIT/ERPNext to allow cart + SO for customers marked Is Frozen. */
+const IGNORE_FROZEN_CUSTOMER = { ignore_frozen_customer: 1 } as const
+
+/* =========================
    API FUNCTIONS
 ========================= */
 export async function createCart(
@@ -226,36 +312,46 @@ export async function createCart(
 ): Promise<CartResponse> {
   if (!user) throw new Error("User not authenticated")
 
-  return apiClient.request<CartResponse>(
-    "/api/method/prosessed_orderit.orderit.create_cart_quotation",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        customer_id: user.customerId,
-        company: user.companyName,
-        ...params,
-        custom_order_source: "B2B Portal",
-      }),
-    }
+  const response = await withCartRetry(() =>
+    apiClient.request<CartResponse>(
+      "/api/method/prosessed_orderit.orderit.create_cart_quotation",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          customer_id: user.customerId,
+          company: user.companyName,
+          ...params,
+          custom_order_source: "B2B Portal",
+          ...IGNORE_FROZEN_CUSTOMER,
+        }),
+      }
+    )
   )
+  assertCartApiOk(response, "Could not create cart")
+  return response
 }
 
 export async function getCart(
   quotationId: string | undefined,
   customerId: string | undefined,
-  user: AuthUser
+  user: AuthUser,
+  retry?: CartRetryOptions
 ): Promise<GetCartResponse> {
   if (!user) throw new Error("User not authenticated")
 
-  return apiClient.request<GetCartResponse>(
-    "/api/method/prosessed_orderit.orderit.get_cart_v2",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        quotation: quotationId,
-        customer_id: customerId || user.customerId,
-      }),
-    }
+  return withCartRetry(
+    () =>
+      apiClient.request<GetCartResponse>(
+        "/api/method/prosessed_orderit.orderit.get_cart_v2",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            quotation: quotationId,
+            customer_id: customerId || user.customerId,
+          }),
+        }
+      ),
+    retry
   )
 }
 
@@ -267,21 +363,24 @@ export async function getFullCart(
 ): Promise<GetFullCartResponse> {
   if (!user) throw new Error("User not authenticated")
 
-  return apiClient.request<GetFullCartResponse>(
-    "/api/method/prosessed_orderit.orderit.get_full_cart",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        quotation: quotationId,
-        customer_id: customerId || user.customerId,
-      }),
-    }
+  return withCartRetry(() =>
+    apiClient.request<GetFullCartResponse>(
+      "/api/method/prosessed_orderit.orderit.get_full_cart",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          quotation: quotationId,
+          customer_id: customerId || user.customerId,
+        }),
+      }
+    )
   )
 }
 
 export async function modifyCart(
   params: ModifyCartParams,
-  user: AuthUser
+  user: AuthUser,
+  retry?: CartRetryOptions
 ): Promise<ModifyCartResponse> {
   if (!user) throw new Error("User not authenticated")
 
@@ -300,13 +399,22 @@ export async function modifyCart(
   if (params.add_items)
     body.add_items = JSON.stringify(params.add_items)
 
-  return apiClient.request<ModifyCartResponse>(
-    "/api/method/prosessed_orderit.orderit.modify_cart_v3",
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    }
+  const response = await withCartRetry(
+    () =>
+      apiClient.request<ModifyCartResponse>(
+        "/api/method/prosessed_orderit.orderit.modify_cart_v3",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ...body,
+            ...IGNORE_FROZEN_CUSTOMER,
+          }),
+        }
+      ),
+    retry
   )
+  assertCartApiOk(response, "Could not update cart")
+  return response
 }
 
 export async function submitCart(
@@ -315,13 +423,18 @@ export async function submitCart(
 ): Promise<SubmitCartResponse> {
   if (!user) throw new Error("User not authenticated")
 
-  return apiClient.request<SubmitCartResponse>(
+  const response = await apiClient.request<SubmitCartResponse>(
     "/api/method/prosessed_orderit.orderit.submit_cart_quotation",
     {
       method: "POST",
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        ...params,
+        ...IGNORE_FROZEN_CUSTOMER,
+      }),
     }
   )
+  assertCartApiOk(response, "Could not submit cart")
+  return response
 }
 
 export async function createSalesOrderFromCart(
@@ -346,11 +459,16 @@ export async function createSalesOrderFromCart(
     body.longitude = longitude
   }
 
-  return apiClient.request<CreateSalesOrderFromCartResponse>(
+  const response = await apiClient.request<CreateSalesOrderFromCartResponse>(
     "/api/method/prosessed_orderit.orderit.create_sales_order_from_cart",
     {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        ...IGNORE_FROZEN_CUSTOMER,
+      }),
     }
   )
+  assertCartApiOk(response, "Could not place order")
+  return response
 }

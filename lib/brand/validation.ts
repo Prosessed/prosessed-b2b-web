@@ -15,6 +15,8 @@ const HSL_COLOR =
  * Tenant config only picks a key; it never supplies raw CSS.
  */
 export const FONT_STACKS = {
+  "IBM Plex Sans":
+    'var(--font-ibm-plex-sans), "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif',
   Geist: '"Geist", "Geist Fallback"',
   "Geist Mono": '"Geist Mono", "Geist Mono Fallback"',
   Inter: '"Inter"',
@@ -29,7 +31,7 @@ export type AllowedFontFamily = keyof typeof FONT_STACKS
 
 export const ALLOWED_FONT_FAMILIES = Object.keys(FONT_STACKS) as AllowedFontFamily[]
 
-const DEFAULT_FONT_FAMILY: AllowedFontFamily = "Geist"
+const DEFAULT_FONT_FAMILY: AllowedFontFamily = "IBM Plex Sans"
 
 const BORDER_RADIUS = /^\d+(\.\d+)?(px|rem|em)$/
 

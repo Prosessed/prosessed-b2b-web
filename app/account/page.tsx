@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAllInvoices, useCustomerDetails } from "@/lib/api/hooks"
 import { useAuth } from "@/lib/auth/context"
+import { formatDate } from "@/lib/utils/date"
 import { toPlainText } from "@/lib/utils/html"
 import { Building, CreditCard, Edit, LogOut, Mail, MapPin, Package, RotateCcw, User, Phone, Users } from "lucide-react"
 import Link from "next/link"
@@ -155,7 +156,7 @@ export default function AccountPage() {
             <CardContent className="pt-6 text-center">
               <Users className="h-8 w-8 mx-auto mb-2 text-primary" />
               <div className="text-sm font-bold">
-                {c?.last_order_date ? new Date(c.last_order_date).toLocaleDateString() : "—"}
+                {formatDate(c?.last_order_date)}
               </div>
               <div className="text-sm text-muted-foreground">Last order</div>
             </CardContent>

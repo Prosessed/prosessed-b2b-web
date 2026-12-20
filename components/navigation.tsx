@@ -18,13 +18,12 @@ import { getApiBaseUrl } from "@/lib/api/client"
 import { useBannersAndDeals, useSearch } from "@/lib/api/hooks"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
-import { useCartDrawer } from "@/lib/cart/drawer-context"
 import { cn } from "@/lib/utils"
 import { toPlainText } from "@/lib/utils/html"
 import { getDisplayImageUrl, getFirstImageUrl } from "@/lib/utils/image-url"
 import { getPriceDisplay } from "@/lib/utils/pricing"
 import { AnimatePresence, motion } from "framer-motion"
-import { ArrowRight, LayoutGrid, Moon, Package, Search, ShoppingCart, Sun, Tag, User, X } from "lucide-react"
+import { ArrowRight, LayoutGrid, Menu, Moon, Package, Search, ShoppingCart, Sun, Tag, User, X } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
@@ -32,6 +31,14 @@ import { useEffect, useState } from "react"
 import { AnnouncementPopup } from "@/components/announcement-popup"
 import { TenantLogo } from "@/components/tenant-logo"
 import { useBrandOptional } from "@/components/brand-provider"
+import {
+  Sheet,
+  SheetClose,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet"
 import {
   applyThemeToDocument,
   persistTheme,
@@ -42,10 +49,10 @@ import {
 export function Navigation() {
   const { user, logout, isAuthenticated } = useAuth()
   const { cart } = useCartContext()
-  const { openDrawer } = useCartDrawer()
   const router = useRouter()
   const pathname = usePathname()
   const [isDark, setIsDark] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const cartCount = cart?.items?.length || 0
   const [searchTerm, setSearchTerm] = useState("")
   const debouncedSearch = useDebounce(searchTerm, 400)
@@ -379,26 +386,77 @@ export function Navigation() {
           </AnimatePresence>
         </div>
 
-        <Button
-          asChild
-          size="sm"
-          className={cn(
-            // Icon-first on narrow phones so search stays usable; label from ~400px.
-            "md:hidden shrink-0 rounded-full font-bold text-xs shadow-md shadow-primary/15 hover:shadow-lg hover:shadow-primary/20 transition-shadow",
-            searchTerm.length > 0 && "hidden"
-          )}
-        >
-          <Link href="/products" className="gap-1.5" aria-label="Shop Now">
-            <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span className="hidden min-[400px]:inline">Shop Now</span>
-          </Link>
-        </Button>
+        {/* Mobile menu for header links (includes Shop Now) */}
+        <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
+          <SheetTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn(
+                "md:hidden shrink-0 min-h-11 min-w-11 text-foreground hover:bg-accent hover:text-accent-foreground border border-border hover:border-primary/50",
+                searchTerm.length > 0 && "hidden"
+              )}
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </Button>
+          </SheetTrigger>
+          <SheetContent side="right" className="w-[min(100%,20rem)] p-0">
+            <SheetHeader className="px-4 py-4 border-b text-left">
+              <SheetTitle>Menu</SheetTitle>
+            </SheetHeader>
+            <nav className="flex flex-col p-2" aria-label="Mobile navigation">
+              <SheetClose asChild>
+                <Link
+                  href="/products"
+                  className="flex items-center gap-3 min-h-11 px-3 rounded-lg text-sm font-semibold hover:bg-primary/5 hover:text-primary transition-colors"
+                >
+                  <LayoutGrid className="h-4 w-4 shrink-0" aria-hidden />
+                  Shop Now
+                </Link>
+              </SheetClose>
+              <SheetClose asChild>
+                <Link
+                  href="/#categories"
+                  onClick={handleCategoriesNavClick}
+                  className="flex items-center min-h-11 px-3 rounded-lg text-sm font-medium hover:bg-primary/5 hover:text-primary transition-colors"
+                >
+                  Categories
+                </Link>
+              </SheetClose>
+              <SheetClose asChild>
+                <Link
+                  href="/orders"
+                  className="flex items-center min-h-11 px-3 rounded-lg text-sm font-medium hover:bg-primary/5 hover:text-primary transition-colors"
+                >
+                  Orders
+                </Link>
+              </SheetClose>
+              <SheetClose asChild>
+                <Link
+                  href="/return-requests"
+                  className="flex items-center min-h-11 px-3 rounded-lg text-sm font-medium hover:bg-primary/5 hover:text-primary transition-colors"
+                >
+                  Returns
+                </Link>
+              </SheetClose>
+              <SheetClose asChild>
+                <Link
+                  href="/quotes"
+                  className="flex items-center min-h-11 px-3 rounded-lg text-sm font-medium hover:bg-primary/5 hover:text-primary transition-colors"
+                >
+                  Quotes
+                </Link>
+              </SheetClose>
+            </nav>
+          </SheetContent>
+        </Sheet>
 
         {/* Navigation links */}
         <nav className="hidden items-center gap-4 md:flex" aria-label="Main navigation">
           <Button
             asChild
-            className="rounded-full font-bold shadow-md shadow-primary/15 hover:shadow-lg hover:shadow-primary/20 transition-shadow"
+            className="rounded-full font-bold shadow-md shadow-primary/15 hover:shadow-lg hover:shadow-primary/20 transition-shadow min-h-11"
           >
             <Link href="/products" className="gap-2">
               <LayoutGrid className="h-4 w-4" aria-hidden />
@@ -408,17 +466,17 @@ export function Navigation() {
           <Link
             href="/#categories"
             onClick={handleCategoriesNavClick}
-            className="text-sm font-medium hover:text-primary transition-colors"
+            className="text-sm font-medium hover:text-primary transition-colors min-h-11 inline-flex items-center"
           >
             Categories
           </Link>
-          <Link href="/orders" className="text-sm font-medium hover:text-primary transition-colors">
+          <Link href="/orders" className="text-sm font-medium hover:text-primary transition-colors min-h-11 inline-flex items-center">
             Orders
           </Link>
-          <Link href="/return-requests" className="text-sm font-medium hover:text-primary transition-colors">
+          <Link href="/return-requests" className="text-sm font-medium hover:text-primary transition-colors min-h-11 inline-flex items-center">
             Returns
           </Link>
-          <Link href="/quotes" className="text-sm font-medium hover:text-primary transition-colors">
+          <Link href="/quotes" className="text-sm font-medium hover:text-primary transition-colors min-h-11 inline-flex items-center">
             Quotes
           </Link>
         </nav>
@@ -436,18 +494,20 @@ export function Navigation() {
         <Button
           variant="ghost"
           size="icon"
-          onClick={openDrawer}
+          asChild
           className="relative text-foreground hover:bg-accent hover:text-accent-foreground border border-border hover:border-primary/50"
         >
-          <ShoppingCart className="h-5 w-5" />
-          {cartCount > 0 && (
-            <Badge
-              variant="default"
-              className="absolute -right-1 -top-1 h-5 w-5 rounded-full p-0 flex items-center justify-center text-xs bg-primary text-primary-foreground border-2 border-background"
-            >
-              {cartCount}
-            </Badge>
-          )}
+          <Link href="/cart" aria-label="Shopping cart">
+            <ShoppingCart className="h-5 w-5" />
+            {cartCount > 0 && (
+              <Badge
+                variant="default"
+                className="absolute -right-1 -top-1 h-5 w-5 rounded-full p-0 flex items-center justify-center text-xs bg-primary text-primary-foreground border-2 border-background"
+              >
+                {cartCount}
+              </Badge>
+            )}
+          </Link>
         </Button>
 
         <DropdownMenu>
