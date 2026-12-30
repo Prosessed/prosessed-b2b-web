@@ -48,7 +48,7 @@ export const loginFieldInputClass = cn(
 
 export const loginPrimaryBtnClass = cn(
   "mt-4 flex h-12 w-full items-center justify-center gap-2.5 rounded-[14px]",
-  "bg-[#075A0E] text-lg font-semibold text-white dark:bg-[#2E8B3A]",
+  "bg-[var(--login-accent,#075A0E)] text-lg font-semibold text-white dark:bg-[var(--login-accent,#2E8B3A)]",
   "shadow-[0_10px_22px_rgba(7,90,14,0.22)] dark:shadow-[0_10px_22px_rgba(46,139,58,0.28)]",
   "transition-[filter,transform] duration-150",
   "hover:brightness-[1.08] active:translate-y-px",

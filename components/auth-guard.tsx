@@ -3,7 +3,7 @@
 import { useAuth } from "@/lib/auth/context"
 import { useRouter, usePathname } from "next/navigation"
 import { useEffect, type ReactNode } from "react"
-import { Building } from "lucide-react"
+import { Skeleton } from "@/components/ui/skeleton"
 
 const PUBLIC_ROUTES = [
   "/login",
@@ -22,12 +22,11 @@ const PROTECTED_PREFIXES = [
   "/products",
   "/orders",
   "/cart",
-  "/quotes",
   "/return-requests",
   "/statements",
   "/account",
+  "/wishlist",
   "/my-accounts",
-  "/my-invoices",
   "/sales-orders",
   "/category",
 ]
@@ -56,13 +55,10 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   if (isLoading && requiresAuth) {
     return (
-      <div className="flex h-screen w-full items-center justify-center bg-background">
-        <div className="flex flex-col items-center gap-4">
-          <div className="h-16 w-16 bg-primary/10 rounded-full flex items-center justify-center animate-pulse">
-            <Building className="h-8 w-8 text-primary" />
-          </div>
-          <p className="text-sm text-muted-foreground font-medium">Loading session...</p>
-        </div>
+      <div className="mx-auto flex min-h-[60vh] w-full max-w-[1240px] flex-col gap-4 px-7 py-8" aria-busy="true" aria-live="polite">
+        <Skeleton className="h-8 w-48" aria-label="Loading session" />
+        <Skeleton className="h-40 w-full" />
+        <Skeleton className="h-40 w-full" />
       </div>
     )
   }

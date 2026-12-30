@@ -77,6 +77,48 @@ describe("applyClientCatalogFilters — listing payload fields", () => {
     ).toHaveLength(1)
   })
 
+  it("maps card v3 six-month sold qty and top-selling flag", () => {
+    const row = adaptCatalogProduct({
+      item_code: "P-4",
+      item_name: "Rice",
+      price_list_rate: 40,
+      qty_sold_6_months: 18,
+      is_top_selling: true,
+      actual_qty_based_on_default_sales_uom: 90,
+    })
+    expect(row.soldLastMonth).toBe(18)
+    expect(row.soldCaption).toBe("sold in 6 months")
+    expect(row.soldIsLastMonth).toBe(false)
+    expect(row.isTopSeller).toBe(true)
+  })
+
+  it("does not badge a card v3 row from a top-seller tag when the flag is false", () => {
+    const row = adaptCatalogProduct({
+      item_code: "P-6",
+      item_name: "Salt",
+      price_list_rate: 10,
+      qty_sold_6_months: 169,
+      is_top_selling: false,
+      tags: "Top Seller",
+    })
+    expect(row.isTopSeller).toBe(false)
+    expect(row.soldLastMonth).toBe(169)
+  })
+
+  it("does not treat stock qty as six-month sold qty", () => {
+    const row = adaptCatalogProduct({
+      item_code: "P-5",
+      item_name: "Oil",
+      price_list_rate: 20,
+      qty_sold_6_months: 0,
+      is_top_selling: false,
+      actual_qty_based_on_default_sales_uom: 40,
+    })
+    expect(row.soldLastMonth).toBeNull()
+    expect(row.soldCaption).toBeUndefined()
+    expect(row.isTopSeller).toBe(false)
+  })
+
   it("does not hide every row when newer is on and listing has no creation date", () => {
     const rows = [
       product({ id: "A", name: "A" }),

@@ -119,6 +119,7 @@ type CompanyStepProps = {
   pendingFlow: "email" | "mobile"
   onSelect: (company: Company) => void
   onBack: () => void
+  showSignupFooter?: boolean
 }
 
 export const LoginCompanyStep = ({
@@ -128,6 +129,7 @@ export const LoginCompanyStep = ({
   pendingFlow,
   onSelect,
   onBack,
+  showSignupFooter = true,
 }: CompanyStepProps) => (
   <div className="text-left">
     <h2 className="mb-1.5 text-center text-[30px] font-semibold leading-tight text-[#1A2330] dark:text-[#F2F5F2]">
@@ -137,7 +139,7 @@ export const LoginCompanyStep = ({
       Select your business entity
     </p>
 
-    <div className="max-h-[300px] space-y-3 overflow-y-auto pr-1">
+    <div data-lenis-prevent className="max-h-[300px] space-y-3 overflow-y-auto pr-1">
       {companies.map((company, idx) => (
         <button
           key={`${company.company_url}-${idx}`}
@@ -194,6 +196,6 @@ export const LoginCompanyStep = ({
       {pendingFlow === "mobile" ? "Use a different number" : "Use a different email"}
     </button>
 
-    <LoginBoxFooter />
+    {showSignupFooter ? <LoginBoxFooter /> : null}
   </div>
 )

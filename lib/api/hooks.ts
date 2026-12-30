@@ -2,7 +2,17 @@
 
 import { useAuth } from "@/lib/auth/context"
 import useSWR from "swr"
-import { ApiError, apiClient } from "./client"
+import { ApiError, apiClient, setApiBaseUrl } from "./client"
+import { readGuestCompanyUrl } from "@/lib/company-pages"
+import { SEARCH_MIN_CHARS } from "@/lib/search/constants"
+import { isSearchableTerm } from "@/lib/search/searchable"
+import { runFallbackSearches } from "@/lib/search/fallback"
+import {
+  fuzzyFallbackKeys,
+  itemMatchesFuzzyQuery,
+  rankSearchItems,
+  searchItemFields,
+} from "@/lib/search/fuzzy"
 import {
   appendOrderitToSearchParams,
   fetchOrderitSettings,
@@ -96,9 +106,13 @@ export const fetchCatalogueCardPage = async (args: FetchCatalogueCardPageArgs) =
   }
 
   const hasGroup = Boolean(args.item_group?.trim())
+  const cardV3 =
+    "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v3"
+  const cardV2 =
+    "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v2"
   const endpoint = hasGroup
     ? "/api/method/prosessed_orderit.orderit.get_items_from_item_group_vtwo"
-    : "/api/method/prosessed_orderit.orderit_app.apis.quickaccess.all_items.all_items.get_all_items_card_v2"
+    : cardV3
 
   const settings = await fetchOrderitSettings()
   const warehouse = args.warehouse || ""
@@ -148,11 +162,24 @@ export const fetchCatalogueCardPage = async (args: FetchCatalogueCardPageArgs) =
     }
   }
   const endpointWithParams = extraParams.toString() ? `${endpoint}?${extraParams}` : endpoint
+  const requestCard = (path: string) =>
+    apiClient.request<any>(path, {
+      method: "POST",
+      body: JSON.stringify(body),
+    })
 
-  const response = await apiClient.request<any>(endpointWithParams, {
-    method: "POST",
-    body: JSON.stringify(body),
-  })
+  let response: any
+  try {
+    response = await requestCard(endpointWithParams)
+  } catch (error) {
+    const missingCardV3 =
+      !hasGroup &&
+      error instanceof ApiError &&
+      (error.status === 417 || error.status === 404)
+    if (!missingCardV3) throw error
+    const fallback = extraParams.toString() ? `${cardV2}?${extraParams}` : cardV2
+    response = await requestCard(fallback)
+  }
 
   const raw = response?.message || response
   const items: any[] = Array.isArray(raw)
@@ -216,7 +243,7 @@ export function useItems(params: UseItemsParams) {
 
   const key =
     user && params.enabled !== false
-      ? ["items", "card-v3", params, user.customerId]
+      ? ["items", "card-v3-sold", params, user.customerId]
       : null
 
   return useSWR(
@@ -253,6 +280,76 @@ export interface UseSearchParams {
   inStockOnly?: boolean | null
 }
 
+const extractSearchItems = (payload: unknown): Record<string, unknown>[] => {
+  if (!payload || typeof payload !== "object") return []
+  const row = payload as { items?: unknown; message?: { items?: unknown } }
+  if (Array.isArray(row.items)) return row.items as Record<string, unknown>[]
+  if (Array.isArray(row.message?.items)) return row.message.items as Record<string, unknown>[]
+  if (Array.isArray(payload)) return payload as Record<string, unknown>[]
+  return []
+}
+
+const fetchSearchItemsPage = async (args: {
+  term: string
+  page: number
+  pageSize: number
+  customerId: string
+  companyName?: string | null
+  warehouse: string
+  sortByQty?: "asc" | "desc"
+  inStockOnly?: boolean | null
+}) => {
+  const settings = await fetchOrderitSettings()
+  const baseBody: Record<string, unknown> = {
+    search_key: args.term,
+    customer: args.customerId,
+    warehouse: args.warehouse,
+    company: args.companyName,
+    include_item_details: true,
+    page: args.page,
+    page_size: args.pageSize,
+  }
+  const requestBody = mergeOrderitIntoBody(baseBody, settings, {
+    sortByQty: args.sortByQty,
+    // Same behavior as items/most-bought: only respect in-stock when user explicitly turns it on
+    inStockOnlyOverride:
+      args.inStockOnly === true ? true : args.inStockOnly === false ? false : undefined,
+  })
+
+  const extraParams = new URLSearchParams()
+  const resolvedInStockOnly =
+    args.inStockOnly === true
+      ? "1"
+      : args.inStockOnly === false
+        ? "0"
+        : settings && isTruthyOne((settings as any).show_in_stock_only)
+          ? "1"
+          : "0"
+  extraParams.set("inStockOnly", resolvedInStockOnly)
+  if (resolvedInStockOnly === "1") {
+    extraParams.set("warehouse", String(args.warehouse || ""))
+    if (!(args.sortByQty === "asc" || args.sortByQty === "desc")) {
+      extraParams.set("sortByRecommended", "1")
+    }
+  }
+  const endpoint =
+    extraParams.toString().length > 0
+      ? `/api/method/prosessed_orderit.orderit.search_items?${extraParams}`
+      : "/api/method/prosessed_orderit.orderit.search_items"
+
+  const response = await apiClient.request<any>(endpoint, {
+    method: "POST",
+    body: JSON.stringify(requestBody),
+  })
+
+  const result = response?.message || response
+  const items = extractSearchItems(result)
+  return {
+    result: result && typeof result === "object" && !Array.isArray(result) ? result : { items },
+    items,
+  }
+}
+
 export function useSearch(
   term: string,
   page: number = 1,
@@ -263,12 +360,13 @@ export function useSearch(
   const { data: warehousesData } = useWarehousesByCustomerBranch()
   const resolvedWarehouse =
     user?.defaultWarehouse || warehousesData?.default_warehouse || ""
+  const normalizedTerm = term.trim()
 
   const key =
-    user && term && term.length >= 2
+    user && normalizedTerm.length >= SEARCH_MIN_CHARS && isSearchableTerm(normalizedTerm)
       ? [
           "search",
-          term,
+          normalizedTerm,
           page,
           pageSize,
           user.customerId,
@@ -280,67 +378,71 @@ export function useSearch(
   return useSWR(
     key,
     async () => {
-      if (!user || !term || term.length < 2) return null
-      const settings = await fetchOrderitSettings()
+      if (!user || normalizedTerm.length < SEARCH_MIN_CHARS) return null
       const warehouse =
         user.defaultWarehouse || warehousesData?.default_warehouse || resolvedWarehouse || ""
 
-      const baseBody: Record<string, unknown> = {
-        search_key: term,
-        customer: user.customerId,
+      const primary = await fetchSearchItemsPage({
+        term: normalizedTerm,
+        page,
+        pageSize,
+        customerId: user.customerId,
+        companyName: user.companyName,
         warehouse,
-        company: user.companyName,
-        include_item_details: true,
-        page: page,
-        page_size: pageSize,
-      }
-      const requestBody = mergeOrderitIntoBody(baseBody, settings, {
         sortByQty: options?.sortByQty,
-        // Same behavior as items/most-bought: only respect in-stock when user explicitly turns it on
-        inStockOnlyOverride:
-          options?.inStockOnly === true ? true : options?.inStockOnly === false ? false : undefined,
+        inStockOnly: options?.inStockOnly,
       })
 
-      console.log(`[Search API] Request:`, requestBody)
-
-      const extraParams = new URLSearchParams()
-      const resolvedInStockOnly =
-        options?.inStockOnly === true
-          ? "1"
-          : options?.inStockOnly === false
-            ? "0"
-            : settings && isTruthyOne((settings as any).show_in_stock_only)
-              ? "1"
-              : "0"
-      extraParams.set("inStockOnly", resolvedInStockOnly)
-      if (resolvedInStockOnly === "1") {
-        extraParams.set("warehouse", String(warehouse || ""))
-        if (!(options?.sortByQty === "asc" || options?.sortByQty === "desc")) {
-          extraParams.set("sortByRecommended", "1")
+      if (primary.items.length > 0) {
+        return {
+          ...primary.result,
+          items: rankSearchItems(primary.items, normalizedTerm),
         }
       }
-      const endpoint =
-        extraParams.toString().length > 0
-          ? `/api/method/prosessed_orderit.orderit.search_items?${extraParams}`
-          : "/api/method/prosessed_orderit.orderit.search_items"
 
-      const response = await apiClient.request<any>(endpoint, {
-        method: "POST",
-        body: JSON.stringify(requestBody),
-      })
+      // Exact search missed. Pull a broader candidate set, then keep fuzzy matches.
+      if (page !== 1) {
+        return { ...primary.result, items: [] }
+      }
 
-      console.log(`[Search API] POST /api/method/prosessed_orderit.orderit.search_items - Term: "${term}" - Status: OK`)
-      console.log(`[Search API] Response:`, {
-        hasItems: !!response?.items,
-        itemsCount: response?.items?.length || 0,
-        hasMessage: !!response?.message,
-        messageItems: response?.message?.items?.length || 0,
-        directItems: response?.items?.length || 0,
-      })
+      const seen = new Set<string>()
+      const fuzzyHits: Record<string, unknown>[] = []
+      await runFallbackSearches(
+        fuzzyFallbackKeys(normalizedTerm),
+        async (fallbackKey) => {
+          const extra = await fetchSearchItemsPage({
+            term: fallbackKey,
+            page: 1,
+            pageSize: Math.max(pageSize, 40),
+            customerId: user.customerId,
+            companyName: user.companyName,
+            warehouse,
+            sortByQty: options?.sortByQty,
+            inStockOnly: options?.inStockOnly,
+          })
+          return extra.items
+        },
+        (rows) => {
+          for (const item of rows) {
+            const code = String(item.item_code ?? item.name ?? "").trim()
+            if (!code || seen.has(code)) continue
+            if (!itemMatchesFuzzyQuery(normalizedTerm, searchItemFields(item))) continue
+            seen.add(code)
+            fuzzyHits.push(item)
+          }
+          return fuzzyHits.length >= pageSize
+        }
+      )
 
-      // Handle both wrapped (message) and direct response structures
-      const result = response?.message || response
-      return result
+      const ranked = rankSearchItems(fuzzyHits, normalizedTerm).slice(0, pageSize)
+      return {
+        ...primary.result,
+        items: ranked,
+        pagination: {
+          total_records: ranked.length,
+          has_next_page: false,
+        },
+      }
     },
     {
       revalidateOnFocus: false,
@@ -1541,6 +1643,7 @@ export function useQuotationDetails(quotationId: string | null) {
 }
 
 export interface UseSalesPersonOrdersParams {
+  enabled?: boolean
   page?: number
   pageSize?: number
   salesPerson?: string
@@ -1560,7 +1663,7 @@ export function useSalesPersonOrders(params?: UseSalesPersonOrdersParams) {
   const startDate = params?.startDate ?? ""
   const endDate = params?.endDate ?? ""
 
-  const key = user
+  const key = user && params?.enabled !== false
     ? ["salesPersonOrders", user.customerId, salesPerson, page, pageSize, startDate, endDate]
     : null
 
@@ -1869,12 +1972,30 @@ export interface SocialHandlesConfig {
   linkedin_url?: string | null
   youtube_url?: string | null
 }
+export interface CompanyPagesConfig {
+  about_us_url?: string | null
+  our_story_url?: string | null
+  contact_us_phone?: string | null
+  contact_us_email?: string | null
+  terms_of_use_url?: string | null
+  privacy_policy_url?: string | null
+  b2b_sub_heading?: string | null
+  sub_heading?: string | null
+}
 export interface BannersAndDealsResponse {
   company_logo?: string
   banners: Banner[]
   deals: Deal[]
   announcement_popup?: AnnouncementPopupConfig | null
   social_handles?: SocialHandlesConfig | null
+  company_pages?: CompanyPagesConfig | null
+  /** Home headline from B2B Portal Settings `b2b_sub_heading`. Empty when unset. */
+  home_heading?: string | null
+  b2b_sub_heading?: string | null
+  description_heading?: string | null
+  description?: string | null
+  price_list_url?: string | null
+  free_delivery_threshold?: number | null
   /**
    * Controls whether the backend should create a Sales Order vs a Quotation
    * when submitting the cart.
@@ -1883,6 +2004,87 @@ export interface BannersAndDealsResponse {
     create_order?: number | null
     create_quote?: number | null
   } | null
+}
+
+const fetchBannersAndDeals = async (anonymous = false): Promise<BannersAndDealsResponse> => {
+  const response = await apiClient.request<any>(
+    "/api/method/prosessed_order.api.get_b2b_banners_and_deals",
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+      anonymous,
+    },
+  )
+
+  const raw = response?.message || response
+  const data = raw && typeof raw === "object" ? raw : {}
+  const pages =
+    data.company_pages && typeof data.company_pages === "object" ? data.company_pages : null
+
+  return {
+    company_logo: typeof data.company_logo === "string" ? data.company_logo : undefined,
+    banners: Array.isArray(data.banners)
+      ? data.banners
+          .map((banner: Record<string, unknown>) => {
+            const image =
+              firstPortalText(banner?.image_url, banner?.image, banner?.banner_image, banner?.banner) || ""
+            return {
+              title: typeof banner?.title === "string" ? banner.title : "",
+              subtitle: typeof banner?.subtitle === "string" ? banner.subtitle : undefined,
+              image_url: image,
+              redirect_url:
+                typeof banner?.redirect_url === "string"
+                  ? banner.redirect_url
+                  : typeof banner?.redirect === "string"
+                    ? banner.redirect
+                    : null,
+            }
+          })
+          .filter((banner: Banner) => banner.image_url)
+      : [],
+    deals: Array.isArray(data.deals) ? data.deals : [],
+    announcement_popup: data.announcement_popup ?? null,
+    social_handles: data.social_handles ?? null,
+    company_pages: pages,
+    order_quote_logic: data.order_quote_logic ?? { create_order: 0, create_quote: 1 },
+    b2b_sub_heading: firstPortalText(data.b2b_sub_heading, pages?.b2b_sub_heading),
+    home_heading: firstPortalText(data.b2b_sub_heading, pages?.b2b_sub_heading),
+    description_heading: firstPortalText(
+      data.description_heading,
+      pages && typeof pages === "object"
+        ? (pages as { description_heading?: unknown }).description_heading
+        : null
+    ),
+    description: firstPortalText(
+      data.description,
+      pages && typeof pages === "object" ? (pages as { description?: unknown }).description : null
+    ),
+    price_list_url: firstPortalText(
+      data.price_list_url,
+      data.price_list,
+      pages && typeof pages === "object" ? (pages as { price_list_url?: unknown }).price_list_url : null
+    ),
+    free_delivery_threshold: firstPortalNumber(
+      data.free_delivery_threshold,
+      data.free_delivery_over,
+      data.minimum_order_for_free_delivery
+    ),
+  }
+}
+
+const firstPortalText = (...values: unknown[]): string | null => {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim()
+  }
+  return null
+}
+
+const firstPortalNumber = (...values: unknown[]): number | null => {
+  for (const value of values) {
+    const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
 }
 
 export function useBannersAndDeals() {
@@ -1898,27 +2100,7 @@ export function useBannersAndDeals() {
 
   const swr = useSWR(
     swrKey,
-    async () => {
-      const response = await apiClient.request<any>(
-        "/api/method/prosessed_order.api.get_b2b_banners_and_deals",
-        {
-          method: "POST",
-          body: JSON.stringify({}),
-        }
-      )
-
-      const raw = response?.message || response
-      const data = raw && typeof raw === "object" ? raw : {}
-
-      return {
-        company_logo: typeof data.company_logo === "string" ? data.company_logo : undefined,
-        banners: Array.isArray(data.banners) ? data.banners : [],
-        deals: Array.isArray(data.deals) ? data.deals : [],
-        announcement_popup: data.announcement_popup ?? null,
-        social_handles: data.social_handles ?? null,
-        order_quote_logic: data.order_quote_logic ?? { create_order: 0, create_quote: 1 },
-      } as BannersAndDealsResponse
-    },
+    () => fetchBannersAndDeals(),
     {
       revalidateOnFocus: false,
       revalidateOnReconnect: true,
@@ -1935,6 +2117,38 @@ export function useBannersAndDeals() {
   return {
     ...swr,
     isLoading: authLoading || swr.isLoading || (swr.isValidating && waitingForData),
+  }
+}
+
+export function useCompanyPages() {
+  const { user, isLoading: authLoading } = useAuth()
+  const banners = useBannersAndDeals()
+  const guestCompanyUrl = !authLoading && !user ? readGuestCompanyUrl() : ""
+
+  const guest = useSWR(
+    guestCompanyUrl ? (["companyPages", guestCompanyUrl] as const) : null,
+    async () => {
+      setApiBaseUrl(guestCompanyUrl)
+      const data = await fetchBannersAndDeals(true)
+      return data.company_pages ?? null
+    },
+    {
+      revalidateOnFocus: false,
+      revalidateOnMount: true,
+      dedupingInterval: 60000,
+    },
+  )
+
+  if (user) {
+    return {
+      companyPages: banners.data?.company_pages ?? null,
+      isLoading: banners.isLoading,
+    }
+  }
+
+  return {
+    companyPages: guest.data ?? null,
+    isLoading: authLoading || Boolean(guestCompanyUrl && !guest.data && !guest.error),
   }
 }
 
@@ -2246,6 +2460,78 @@ export function useInvoiceDetails(invoiceId: string | null) {
       )
 
       return response?.message ?? null
+    },
+    { revalidateOnFocus: false }
+  )
+}
+
+export type PricingRuleCard = {
+  id: string
+  title: string
+  description: string
+  schemeType: string
+  validUpto: string | null
+  bannerImage: string | null
+}
+
+const pricingRuleRows = (payload: unknown): Record<string, unknown>[] => {
+  if (Array.isArray(payload)) {
+    return payload.filter((row) => row && typeof row === "object") as Record<string, unknown>[]
+  }
+  if (!payload || typeof payload !== "object") return []
+  const record = payload as Record<string, unknown>
+  if (Array.isArray(record.data)) return pricingRuleRows(record.data)
+  if (Array.isArray(record.items)) return pricingRuleRows(record.items)
+  if (record.message) return pricingRuleRows(record.message)
+  return []
+}
+
+/** Active pricing rules for the signed-in customer. Empty when the tenant has no such API. */
+export function usePricingRules(enabled = true) {
+  const { user } = useAuth()
+  const key = user && enabled ? ["pricingRules", user.customerId] : null
+
+  return useSWR(
+    key,
+    async (): Promise<PricingRuleCard[]> => {
+      if (!user) return []
+      const params = new URLSearchParams({
+        active_only: "1",
+        customer_id: user.customerId,
+        page: "1",
+        page_size: "20",
+      })
+      try {
+        const response = await apiClient.request<unknown>(
+          `/api/method/prosessed_orderit.orderit.get_pricing_rules?${params.toString()}`,
+          { method: "GET", quiet: true }
+        )
+        return pricingRuleRows(response)
+          .map((row) => {
+            const id = String(row.id ?? row.name ?? "").trim()
+            const title = String(row.banner_title || row.title || row.name || "").trim()
+            if (!id || !title) return null
+            const validUpto =
+              typeof row.valid_upto === "string" && row.valid_upto.trim()
+                ? row.valid_upto.trim()
+                : null
+            const bannerImage =
+              typeof row.banner_image === "string" && row.banner_image.trim()
+                ? row.banner_image.trim()
+                : null
+            return {
+              id,
+              title,
+              description: String(row.description ?? "").trim(),
+              schemeType: String(row.scheme_type ?? "").trim(),
+              validUpto,
+              bannerImage,
+            }
+          })
+          .filter((row): row is PricingRuleCard => row != null)
+      } catch {
+        return []
+      }
     },
     { revalidateOnFocus: false }
   )

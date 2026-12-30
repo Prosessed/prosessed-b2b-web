@@ -60,7 +60,7 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
 
   return (
     <div
-      className="relative w-full aspect-video sm:aspect-21/9 md:aspect-21/7 overflow-hidden rounded-2xl bg-muted shadow-sm ring-1 ring-border/60"
+      className="relative w-full min-h-[210px] sm:min-h-0 aspect-video sm:aspect-21/9 md:aspect-21/7 overflow-hidden rounded-2xl bg-muted shadow-sm ring-1 ring-border/60"
       role="region"
       aria-roledescription="carousel"
       aria-label="Promotional banners"
@@ -95,12 +95,12 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
                       : "bg-linear-to-r from-black/80 via-black/50 to-black/10"
                   }`}
                 >
-                  <div className="w-full px-8 sm:px-12 md:px-16 lg:px-20">
+                  <div className="w-full px-5 sm:px-12 md:px-16 lg:px-20">
                     <div className="max-w-xl">
                       {banner.title ? (
                         <h2
-                          className={`text-2xl sm:text-3xl md:text-4xl lg:text-[2.65rem] font-bold tracking-tight text-balance leading-tight mb-2 sm:mb-3 ${
-                            isLight ? "text-foreground" : "text-white drop-shadow-sm"
+                          className={`hm-hero-title text-xl sm:text-3xl md:text-4xl lg:text-[2.65rem] font-bold tracking-tight text-balance leading-tight mb-2 sm:mb-3 ${
+                            isLight ? "text-stone-900" : "text-white drop-shadow-sm"
                           }`}
                         >
                           {banner.title}
@@ -108,8 +108,8 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
                       ) : null}
                       {banner.subtitle ? (
                         <p
-                          className={`text-sm sm:text-base md:text-lg mb-4 sm:mb-5 max-w-md leading-relaxed ${
-                            isLight ? "text-muted-foreground" : "text-white/90"
+                          className={`hidden sm:block text-sm sm:text-base md:text-lg mb-4 sm:mb-5 max-w-md leading-relaxed ${
+                            isLight ? "text-stone-700" : "text-white/90"
                           }`}
                         >
                           {banner.subtitle}
@@ -117,7 +117,7 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
                       ) : null}
 
                       {highlights.length > 0 ? (
-                        <ul className="mb-5 sm:mb-6 flex flex-wrap gap-3 sm:gap-5" aria-label="Key benefits">
+                        <ul className="hidden sm:flex mb-5 sm:mb-6 flex-wrap gap-3 sm:gap-5" aria-label="Key benefits">
                           {highlights.map((item, highlightIndex) => {
                             const Icon = highlightIcons[highlightIndex] ?? Leaf
                             return (
@@ -133,7 +133,7 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
                                 </span>
                                 <span
                                   className={`text-xs sm:text-sm font-semibold ${
-                                    isLight ? "text-foreground" : "text-white"
+                                    isLight ? "text-stone-900" : "text-white"
                                   }`}
                                 >
                                   {item.label}
@@ -176,9 +176,9 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
             size="icon"
             onClick={handleGoToPrevious}
             aria-label="Previous banner"
-            className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-white/90 hover:bg-white shadow-lg z-10"
+            className="hidden sm:inline-flex absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-white/90 hover:bg-white shadow-lg z-10"
           >
-            <ChevronLeft className="h-6 w-6 text-foreground" aria-hidden="true" />
+            <ChevronLeft className="h-6 w-6 text-neutral-900" aria-hidden="true" />
           </Button>
           <Button
             type="button"
@@ -186,9 +186,9 @@ export function HeroCarousel({ banners }: HeroCarouselProps) {
             size="icon"
             onClick={handleGoToNext}
             aria-label="Next banner"
-            className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-white/90 hover:bg-white shadow-lg z-10"
+            className="hidden sm:inline-flex absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-white/90 hover:bg-white shadow-lg z-10"
           >
-            <ChevronRight className="h-6 w-6 text-foreground" aria-hidden="true" />
+            <ChevronRight className="h-6 w-6 text-neutral-900" aria-hidden="true" />
           </Button>
 
           <div

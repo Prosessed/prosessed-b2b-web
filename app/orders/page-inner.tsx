@@ -11,6 +11,7 @@ import {
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { toast } from "sonner"
+import { Skeleton } from "@/components/ui/skeleton"
 import { MyOrdersCard } from "@/components/orders/my-orders-card"
 import { MyOrdersEmpty } from "@/components/orders/my-orders-empty"
 import { MyOrdersSidebar } from "@/components/orders/my-orders-sidebar"
@@ -30,7 +31,7 @@ import {
   totalOptionLabel,
 } from "@/features/orders/my-orders-filters"
 import type { MyOrder, MyOrdersFilters } from "@/features/orders/my-orders-types"
-import { STATUS_LABELS } from "@/features/orders/my-orders-types"
+import { statusLabel } from "@/features/orders/my-orders-types"
 import {
   fetchOrderDetailsOnce,
   useItemImageMap,
@@ -40,6 +41,11 @@ import {
 import { fetchSalesOrderPdfBlob, useDefaultSalesOrderPrintFormat } from "@/lib/api/print"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
+import { buyAgainMessage, paidLines } from "@/lib/orders/buy-again"
+import { repriceLines } from "@/lib/orders/current-price"
+import { fetchItemDetail } from "@/lib/orders/fetch-item-detail"
+import { getDateRangeError } from "@/lib/orders/date-range"
+import { createDebouncer } from "@/lib/orders/debouncer"
 import { ibmPlexSans } from "@/lib/fonts/ibm-plex-sans"
 import { toLocalISODateDaysAfter } from "@/lib/utils/date"
 import "./my-orders.css"
@@ -101,10 +107,18 @@ export default function MyOrdersPageInner() {
 
   const sideRef = useRef<HTMLElement | null>(null)
   const trackTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const searchDebounce = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const searchDebounce = useRef<ReturnType<typeof createDebouncer<string>> | null>(null)
+  const applySearchRef = useRef<(value: string) => void>(() => {})
+  /** Search values we wrote to the URL that have not come back yet. */
+  const pushedSearches = useRef<string[]>([])
+  if (!searchDebounce.current) {
+    searchDebounce.current = createDebouncer<string>((value) => applySearchRef.current(value), 160)
+  }
   const placedToastShown = useRef(false)
   const detailsFetched = useRef<Set<string>>(new Set())
   const detailsInflight = useRef<Set<string>>(new Set())
+
+  const dateError = getDateRangeError(filters.from, filters.to)
 
   // Place-order previously set delivery/transaction_date to tomorrow, which falls
   // outside a “to = today” window — pad the API end date so those SOs still load.
@@ -115,6 +129,7 @@ export default function MyOrdersPageInner() {
 
   // TODO(api): server-side status/total/invoice/q + true paging; list API currently date-only.
   const { data, isLoading, error, mutate } = useSalesPersonOrders({
+    enabled: !dateError,
     startDate: filters.from,
     endDate: apiEndDate,
     page: 1,
@@ -135,8 +150,8 @@ export default function MyOrdersPageInner() {
   )
 
   const filtered = useMemo(
-    () => applyClientMyOrderFilters(mergedOrders, filters),
-    [mergedOrders, filters]
+    () => (dateError ? [] : applyClientMyOrderFilters(mergedOrders, filters)),
+    [mergedOrders, filters, dateError]
   )
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / filters.per))
@@ -160,11 +175,16 @@ export default function MyOrdersPageInner() {
   const activeSidebar = countActiveSidebarFilters(filters)
   const hasExtraFilters = activeSidebar > 0 || Boolean(filters.q.trim())
   // API empty for the selected window with no extra filters → "No orders yet"
-  const accountEmpty = !isLoading && !error && listOrders.length === 0 && !hasExtraFilters
+  const accountEmpty =
+    !dateError && !isLoading && !error && listOrders.length === 0 && !hasExtraFilters
   const filterEmpty = !accountEmpty && filtered.length === 0
 
   const pushFilters = useCallback(
-    (next: MyOrdersFilters) => {
+    (requested: MyOrdersFilters) => {
+      // Text typed but not yet applied travels with any other filter change.
+      const pending = searchDebounce.current?.take()
+      const next = pending === undefined ? requested : { ...requested, q: pending, page: 1 }
+      pushedSearches.current.push(next.q)
       const sp = myOrdersFiltersToQuery(next)
       const q = sp.toString()
       router.replace(q ? `/orders?${q}` : "/orders", { scroll: false })
@@ -173,8 +193,20 @@ export default function MyOrdersPageInner() {
   )
 
   useEffect(() => {
+    // Our own update echoing back must not overwrite what is being typed.
+    const echo = pushedSearches.current.indexOf(filters.q)
+    if (echo >= 0) {
+      pushedSearches.current.splice(0, echo + 1)
+      return
+    }
     setSearchInput(filters.q)
   }, [filters.q])
+
+  useEffect(() => {
+    applySearchRef.current = (value) => pushFilters({ ...filters, q: value, page: 1 })
+  }, [filters, pushFilters])
+
+  useEffect(() => () => searchDebounce.current?.cancel(), [])
 
   useEffect(() => {
     if (placedToastShown.current) return
@@ -264,18 +296,18 @@ export default function MyOrdersPageInner() {
   const handleSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value
     setSearchInput(value)
-    if (searchDebounce.current) clearTimeout(searchDebounce.current)
-    searchDebounce.current = setTimeout(() => {
-      pushFilters({ ...filters, q: value, page: 1 })
-    }, 160)
+    searchDebounce.current?.call(value)
   }
 
   const clearSearch = () => {
+    searchDebounce.current?.cancel()
     setSearchInput("")
     pushFilters({ ...filters, q: "", page: 1 })
   }
 
   const clearAllFilters = () => {
+    searchDebounce.current?.cancel()
+    pushedSearches.current = []
     setSearchInput("")
     // Hard reset to a clean URL so sticky from/to/quick chips cannot linger.
     router.replace("/orders", { scroll: false })
@@ -321,17 +353,36 @@ export default function MyOrdersPageInner() {
         return
       }
       const warehouse = resolvedWarehouse || user.defaultWarehouse || ""
+      const current = await repriceLines(
+        paidLines(working.items),
+        (item) => ({ code: item.itemCode, qty: item.qty, uom: item.uom }),
+        (code) => fetchItemDetail(code, user, warehouse)
+      )
+      const addedCodes = new Set(current.priced.map(({ line }) => line.itemCode))
+      const skippedNames = current.skipped
+        .filter((i) => !addedCodes.has(i.itemCode))
+        .map((i) => i.name)
+      const message = buyAgainMessage(current.priced.length, skippedNames)
+      if (!current.priced.length) {
+        toast.error(message)
+        setBuyAgainState((s) => {
+          const next = { ...s }
+          delete next[order.orderNo]
+          return next
+        })
+        return
+      }
       await addItems(
-        working.items.map((item) => ({
+        current.priced.map(({ line: item, rate, uom }) => ({
           item_code: item.itemCode,
           qty: item.qty,
-          rate: item.rate && item.rate > 0 ? item.rate : 0,
-          uom: item.uom,
+          rate,
+          uom,
           warehouse,
         }))
       )
-      const n = working.items.length
-      toast.success(`${n} item${n > 1 ? "s" : ""} added to cart`)
+      if (skippedNames.length) toast.message(message)
+      else toast.success(message)
       setBuyAgainState((s) => ({ ...s, [order.orderNo]: "done" }))
       window.setTimeout(() => {
         setBuyAgainState((s) => {
@@ -355,7 +406,7 @@ export default function MyOrdersPageInner() {
     const ch: { key: string; label: string }[] = []
     if (filters.q.trim()) ch.push({ key: "q", label: `Search: ${filters.q.trim()}` })
     if (filters.quick !== "90") ch.push({ key: "date", label: dateChipLabel(filters) })
-    filters.statuses.forEach((s) => ch.push({ key: `status:${s}`, label: STATUS_LABELS[s] }))
+    filters.statuses.forEach((s) => ch.push({ key: `status:${s}`, label: statusLabel(s) }))
     if (filters.total !== "any") ch.push({ key: "total", label: totalOptionLabel(filters.total) })
     if (filters.inv) ch.push({ key: "inv", label: "Invoice available" })
     return ch
@@ -499,7 +550,15 @@ export default function MyOrdersPageInner() {
                   </div>
                 ) : null}
 
-                {error ? (
+                {dateError ? (
+                  <div className="empty2" role="alert">
+                    <h2>{dateError}</h2>
+                    <p>Change the dates in the filters to see your orders.</p>
+                    <button type="button" className="btn pri" onClick={clearAllFilters}>
+                      Reset dates
+                    </button>
+                  </div>
+                ) : error ? (
                   <div className="empty2">
                     <h2>Could not load orders</h2>
                     <p>Something went wrong while fetching your sales orders.</p>
@@ -514,12 +573,9 @@ export default function MyOrdersPageInner() {
                     </button>
                   </div>
                 ) : isLoading ? (
-                  <div className="olist" aria-busy="true" aria-label="Loading orders">
+                  <div className="olist flex flex-col gap-4" aria-busy="true" aria-label="Loading orders">
                     {Array.from({ length: 3 }).map((_, i) => (
-                      <div key={i} className="oc" style={{ minHeight: 180, opacity: 0.55 }}>
-                        <div className="och" style={{ minHeight: 64 }} />
-                        <div className="ocb" style={{ minHeight: 100 }} />
-                      </div>
+                      <Skeleton key={i} className="h-40 w-full" />
                     ))}
                   </div>
                 ) : accountEmpty ? (

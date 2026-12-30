@@ -4,11 +4,16 @@ import { useEffect, useState } from "react"
 import type { ComponentType } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { Mail, Phone, Globe, MapPin, Instagram, Facebook, Twitter, Linkedin, Youtube } from "lucide-react"
+import { Mail, Phone, Globe, MapPin, Instagram, Facebook, Twitter, Linkedin, Youtube, ArrowRight } from "lucide-react"
 import { apiClient } from "@/lib/api/client"
 import { useAuth } from "@/lib/auth/context"
-import { useBannersAndDeals } from "@/lib/api/hooks"
+import { useBannersAndDeals, useCompanyPages } from "@/lib/api/hooks"
 import { useBrandOptional } from "@/components/brand-provider"
+import { PortalWordmark } from "@/components/portal-wordmark"
+import { TenantLogo } from "@/components/tenant-logo"
+import { TransparentLogo } from "@/components/transparent-logo"
+import { useItemGroupTree, type ItemGroupNode } from "@/hooks/useItemGroupTree"
+import { filledCompanyField } from "@/lib/company-pages"
 
 interface CompanyDetails {
   company_name: string
@@ -23,44 +28,107 @@ interface CompanyDetails {
 const FooterColumn = ({
   title,
   children,
-  className = "",
 }: {
   title: string
   children: React.ReactNode
-  className?: string
 }) => (
-  <div className={className}>
-    <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3 sm:mb-4">
+  <div>
+    <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.16em] text-primary">
       {title}
     </h3>
-    <div className="space-y-1.5 sm:space-y-2 text-sm text-foreground/90">{children}</div>
+    <div className="space-y-2 text-sm text-muted-foreground">{children}</div>
   </div>
 )
+
+const FooterLink = ({
+  href,
+  children,
+}: {
+  href: string
+  children: React.ReactNode
+}) => (
+  <Link href={href} className="block hover:text-primary transition-colors">
+    {children}
+  </Link>
+)
+
+const toHref = (value: string): string => {
+  if (
+    value.startsWith("/") ||
+    value.startsWith("http://") ||
+    value.startsWith("https://") ||
+    value.startsWith("mailto:") ||
+    value.startsWith("tel:")
+  ) {
+    return value
+  }
+  return `https://${value}`
+}
+
+const FooterHref = ({
+  href,
+  children,
+}: {
+  href: string
+  children: React.ReactNode
+}) => {
+  const external = /^https?:\/\//i.test(href)
+  if (!external) {
+    return <FooterLink href={href}>{children}</FooterLink>
+  }
+
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="block hover:text-primary transition-colors"
+    >
+      {children}
+    </a>
+  )
+}
+
+const filledField = filledCompanyField
+
+const parentCategoriesFromTree = (data: ItemGroupNode[] | undefined): ItemGroupNode[] => {
+  if (!data?.length) return []
+  const rootItem = data[0]
+  if (rootItem?.children && Array.isArray(rootItem.children) && rootItem.children.length > 0) {
+    return rootItem.children
+  }
+  return data.filter((item) => item.value !== "All Item Groups")
+}
 
 export function Footer() {
   const [branding, setBranding] = useState<CompanyDetails | null>(null)
   const { isAuthenticated } = useAuth()
   const pathname = usePathname()
   const { data: bannersData } = useBannersAndDeals()
+  const { companyPages } = useCompanyPages()
+  const { data: categoryTree } = useItemGroupTree(false)
   const brand = useBrandOptional()
   const isBrandedTenant =
     Boolean(brand) &&
     !brand?.isDefault &&
     (Boolean(brand?.branding.logoUrl) || Boolean(brand?.features.distinctShell))
   const productName = isBrandedTenant ? brand!.branding.productName : "B2B Ordering Portal"
+  const brandDescription = brand?.branding.description?.trim() || ""
+  const tagline =
+    (isBrandedTenant && brand?.branding.tagline) ||
+    (brandDescription && brandDescription !== "B2B commerce platform for quick ordering"
+      ? brandDescription
+      : "Wholesale ordering for trade customers")
   const isDistinctShell = Boolean(brand?.features.distinctShell)
+  const hasTenantLogo = isBrandedTenant && Boolean(brand?.branding.logoUrl)
 
-  // Auth screens use their own chrome; site footer + its mt-16 left a black gap
-  // under the store signup/login backdrop in dark mode.
   const isAuthRoute =
     pathname.startsWith("/login") || pathname.startsWith("/signup")
-  // Contact page has its own support UI — hide the empty company/contact footer block.
   const isContactPage = pathname.startsWith("/contact")
   const hideSiteFooter = isAuthRoute || isContactPage
 
   useEffect(() => {
-    if (!isAuthenticated || hideSiteFooter) return
-    if (branding) return
+    if (hideSiteFooter || branding) return
 
     const loadBranding = async () => {
       try {
@@ -73,16 +141,24 @@ export function Footer() {
       }
     }
     loadBranding()
-  }, [isAuthenticated, hideSiteFooter, branding])
+  }, [hideSiteFooter, branding])
 
   if (hideSiteFooter) {
     return null
   }
 
-  const websiteUrl =
-    branding?.website?.startsWith("http") ? branding.website : `https://${branding?.website ?? ""}`
-
-  const hasBranding = branding && (branding.company_name || branding.email || branding.address)
+  const companyAddress = filledField(branding?.address)
+  const companyEmail = filledField(branding?.email)
+  const companyMobile = filledField(branding?.mobile)
+  const signedInPages = isAuthenticated ? companyPages : null
+  const settingsEmail = filledField(signedInPages?.contact_us_email)
+  const settingsPhone = filledField(signedInPages?.contact_us_phone)
+  const displayEmail = settingsEmail || companyEmail
+  const displayMobile = settingsPhone || companyMobile
+  const companyWebsite = filledField(branding?.website)
+  const companyAbn = filledField(branding?.abn)
+  const hasContactDetails = Boolean(companyAddress || displayEmail || displayMobile || companyWebsite)
+  const websiteUrl = companyWebsite.startsWith("http") ? companyWebsite : `https://${companyWebsite}`
 
   const social = bannersData?.social_handles
   const socialLinks: Array<{
@@ -91,11 +167,11 @@ export function Footer() {
     url: string
     icon: ComponentType<{ className?: string }>
   }> = [
-    social?.instagram_url ? { key: "instagram", label: "Instagram", url: social.instagram_url, icon: Instagram } : null,
-    social?.facebook_url ? { key: "facebook", label: "Facebook", url: social.facebook_url, icon: Facebook } : null,
-    social?.twitter_url ? { key: "twitter", label: "Twitter", url: social.twitter_url, icon: Twitter } : null,
     social?.linkedin_url ? { key: "linkedin", label: "LinkedIn", url: social.linkedin_url, icon: Linkedin } : null,
     social?.youtube_url ? { key: "youtube", label: "YouTube", url: social.youtube_url, icon: Youtube } : null,
+    social?.facebook_url ? { key: "facebook", label: "Facebook", url: social.facebook_url, icon: Facebook } : null,
+    social?.instagram_url ? { key: "instagram", label: "Instagram", url: social.instagram_url, icon: Instagram } : null,
+    social?.twitter_url ? { key: "twitter", label: "Twitter", url: social.twitter_url, icon: Twitter } : null,
   ].filter(Boolean) as Array<{
     key: string
     label: string
@@ -103,139 +179,192 @@ export function Footer() {
     icon: ComponentType<{ className?: string }>
   }>
 
+  const categories = parentCategoriesFromTree(categoryTree).slice(0, 6)
+  const aboutUsUrl = filledField(signedInPages?.about_us_url)
+  const ourStoryUrl = filledField(signedInPages?.our_story_url)
+  const contactUsPhone = settingsPhone
+  const contactUsEmail = settingsEmail
+  const hasCompanyLinks = Boolean(aboutUsUrl || ourStoryUrl || contactUsPhone || contactUsEmail)
+  const footerColumnCount = 3 + (hasCompanyLinks ? 1 : 0) + (hasContactDetails ? 1 : 0)
+  const footerGridClass =
+    footerColumnCount >= 5
+      ? "grid grid-cols-2 gap-8 md:grid-cols-3 lg:grid-cols-5"
+      : footerColumnCount === 4
+        ? "grid grid-cols-2 gap-8 lg:grid-cols-4"
+        : "grid grid-cols-1 gap-8 sm:grid-cols-3"
+  const companyLogo = bannersData?.company_logo
+  const year = new Date().getFullYear()
+  const legalName = branding?.company_name || productName
+
   return (
     <footer
       className={
         isDistinctShell
-          ? "mt-16 border-t border-primary/15 bg-primary/[0.04]"
-          : "mt-16 border-t bg-muted/30"
+          ? "site-chrome mt-16 border-t border-primary/15"
+          : "site-chrome mt-16 border-t border-black/5 dark:border-white/10"
       }
     >
-      <div className="container mx-auto px-4 sm:px-6 py-8 sm:py-10">
-        {/* Column grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 sm:gap-10 lg:gap-12 max-w-6xl mx-auto">
-          {/* Company */}
-          <FooterColumn title="Company" className="text-center sm:text-left">
-            {hasBranding ? (
-              <>
-                {branding.company_name && (
-                  <p className="font-semibold text-base sm:text-lg text-foreground">
-                    {branding.company_name}
-                  </p>
-                )}
-                {branding.abn && (
-                  <p className="text-xs sm:text-sm text-muted-foreground">ABN: {branding.abn}</p>
-                )}
-              </>
+      <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12">
+        <div className="flex flex-col items-center text-center">
+          <Link href="/" aria-label={productName} className="mb-3">
+            {hasTenantLogo ? (
+              <TenantLogo className="h-10 w-auto" size={40} />
+            ) : companyLogo ? (
+              <span className="relative inline-block h-12 w-40 overflow-hidden bg-transparent">
+                <TransparentLogo
+                  src={companyLogo}
+                  alt={productName}
+                  className="absolute inset-0"
+                />
+              </span>
             ) : (
-              <p className="text-sm text-muted-foreground">{productName}</p>
+              <PortalWordmark name={productName} size="footer" />
             )}
-          </FooterColumn>
+          </Link>
+          <p className="max-w-xl text-sm text-muted-foreground">{tagline}</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {legalName}
+            {companyAbn ? ` · ABN ${companyAbn}` : ""}
+          </p>
+          {socialLinks.length > 0 && (
+            <div className="mt-4 flex items-center justify-center gap-3">
+              {socialLinks.map((item) => {
+                const Icon = item.icon
+                return (
+                  <a
+                    key={item.key}
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground hover:text-primary"
+                    aria-label={item.label}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </a>
+                )
+              })}
+            </div>
+          )}
+        </div>
 
-          {/* Contact */}
-          <FooterColumn title="Contact" className="text-center sm:text-left">
-            {hasBranding ? (
-              <>
-                {branding.mobile && (
-                  <a
-                    href={`tel:${branding.mobile.replace(/\s/g, "")}`}
-                    className="flex items-center justify-center sm:justify-start gap-2 hover:text-primary transition-colors"
-                    aria-label="Phone"
+        <div className="mt-8 border-t border-black/5 pt-8 dark:border-white/10">
+          <div className={footerGridClass}>
+            {hasCompanyLinks ? (
+              <FooterColumn title="Company">
+                {aboutUsUrl ? <FooterHref href={toHref(aboutUsUrl)}>About us</FooterHref> : null}
+                {ourStoryUrl ? <FooterHref href={toHref(ourStoryUrl)}>Our story</FooterHref> : null}
+                {contactUsPhone || contactUsEmail ? (
+                  <FooterLink href="/contact">Contact us</FooterLink>
+                ) : null}
+              </FooterColumn>
+            ) : null}
+
+            <FooterColumn title="Categories">
+              {categories.length > 0 ? (
+                categories.map((category) => (
+                  <FooterLink
+                    key={category.value}
+                    href={`/products?category=${encodeURIComponent(category.value)}`}
                   >
-                    <Phone className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <span>{branding.mobile}</span>
-                  </a>
-                )}
-                {branding.email && (
+                    {category.label || category.title || category.value}
+                  </FooterLink>
+                ))
+              ) : (
+                <FooterLink href="/products">All products</FooterLink>
+              )}
+            </FooterColumn>
+
+            <FooterColumn title="Help">
+              <FooterLink href="/contact">Shipping</FooterLink>
+              <FooterLink href="/return-requests">Refunds</FooterLink>
+              <FooterLink href="/contact">FAQ</FooterLink>
+            </FooterColumn>
+
+            <FooterColumn title="Portal">
+              <FooterLink href="/products">Place order</FooterLink>
+              <FooterLink href="/orders">View orders</FooterLink>
+              <FooterLink href="/orders">Track dispatch</FooterLink>
+              <FooterLink href="/statements">Ledger statement</FooterLink>
+            </FooterColumn>
+
+            {hasContactDetails ? (
+              <FooterColumn title="Contact">
+                {companyAddress ? (
+                  <div className="flex items-start gap-2">
+                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                    <span>{companyAddress}</span>
+                  </div>
+                ) : null}
+                {displayEmail ? (
                   <a
-                    href={`mailto:${branding.email}`}
-                    className="flex items-center justify-center sm:justify-start gap-2 hover:text-primary transition-colors break-all"
-                    aria-label="Email"
+                    href={`mailto:${displayEmail}`}
+                    className="flex items-center gap-2 hover:text-primary"
                   >
-                    <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <span>{branding.email}</span>
+                    <Mail className="h-4 w-4 shrink-0 text-primary" />
+                    <span className="break-all">{displayEmail}</span>
                   </a>
-                )}
-                {branding.website && (
+                ) : null}
+                {displayMobile ? (
+                  <a
+                    href={`tel:${displayMobile.replace(/\s/g, "")}`}
+                    className="flex items-center gap-2 hover:text-primary"
+                  >
+                    <Phone className="h-4 w-4 shrink-0 text-primary" />
+                    <span>{displayMobile}</span>
+                  </a>
+                ) : null}
+                {companyWebsite ? (
                   <a
                     href={websiteUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-center sm:justify-start gap-2 hover:text-primary transition-colors"
-                    aria-label="Website"
+                    className="flex items-center gap-2 hover:text-primary"
                   >
-                    <Globe className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{branding.website}</span>
+                    <Globe className="h-4 w-4 shrink-0 text-primary" />
+                    <span className="whitespace-nowrap">{companyWebsite}</span>
                   </a>
-                )}
-                {!branding.mobile && !branding.email && !branding.website && (
-                  <p className="text-muted-foreground">—</p>
-                )}
-              </>
-            ) : (
-              <p className="text-muted-foreground">—</p>
-            )}
-          </FooterColumn>
-
-          {/* Address */}
-          <FooterColumn title="Address" className="text-center sm:text-left lg:col-span-1">
-            {hasBranding && branding.address ? (
-              <div className="flex items-start justify-center sm:justify-start gap-2">
-                <MapPin className="h-4 w-4 shrink-0 text-muted-foreground mt-0.5" />
-                <span className="text-xs sm:text-sm leading-relaxed">{branding.address}</span>
-              </div>
-            ) : (
-              <p className="text-muted-foreground">—</p>
-            )}
-          </FooterColumn>
-
-          {/* Portal features */}
-          <FooterColumn title="Portal" className="text-center sm:text-left">
-            <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-              {isDistinctShell
-                ? "Order · Quote · Invoice · Pay — built for Oblivion partners"
-                : "Place Order · Get Quote · View Orders · Track Dispatch · Download Invoice · Ledger Statement"}
-            </p>
-          </FooterColumn>
-
-          {/* Social links */}
-          {socialLinks.length > 0 && (
-            <FooterColumn title="Social" className="text-center sm:text-left lg:col-span-4">
-              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3">
-                {socialLinks.map((s) => {
-                  const Icon = s.icon
-                  return (
-                    <a
-                      key={s.key}
-                      href={s.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-2 rounded-full bg-background/60 hover:bg-background border border-border/60 px-3 py-2 text-sm font-semibold text-foreground/90 hover:text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0"
-                      aria-label={s.label}
-                    >
-                      <Icon className="h-4 w-4" />
-                      <span>{s.label}</span>
-                    </a>
-                  )
-                })}
-              </div>
-            </FooterColumn>
-          )}
+                ) : null}
+              </FooterColumn>
+            ) : null}
+          </div>
         </div>
 
-        {/* Bottom bar */}
-        <div className="mt-8 sm:mt-10 pt-6 sm:pt-8 border-t border-border/50 text-center">
-          <p className="text-xs sm:text-sm text-muted-foreground">
-            This portal is powered by{" "}
+        {!isAuthenticated && (
+          <div className="mt-8 flex flex-col items-start justify-between gap-4 rounded-2xl border border-black/5 bg-white px-5 py-4 dark:border-white/10 dark:bg-[#0a0a0a] sm:flex-row sm:items-center">
+            <div>
+              <p className="font-semibold text-foreground">Not a customer?</p>
+              <p className="text-sm text-muted-foreground">Open a trade account to order online.</p>
+            </div>
+            <Link
+              href="/signup"
+              className="inline-flex h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
+            >
+              Sign up here
+              <ArrowRight className="h-4 w-4" aria-hidden />
+            </Link>
+          </div>
+        )}
+
+        <div className="mt-8 flex flex-col gap-3 border-t border-black/5 pt-5 text-xs text-muted-foreground dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
+          <p>
+            © {year} {legalName} · Powered by{" "}
             <Link
               href="https://prosessed.ai"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-primary font-medium hover:underline"
+              className="font-medium text-primary hover:underline"
             >
               prosessed.ai
             </Link>
           </p>
+          <div className="flex items-center gap-4">
+            <Link href="/terms" className="hover:text-primary">
+              Terms of use
+            </Link>
+            <Link href="/privacy" className="hover:text-primary">
+              Privacy policy
+            </Link>
+          </div>
         </div>
       </div>
     </footer>

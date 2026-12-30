@@ -1,17 +1,19 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { useAddToCartAnimation } from "@/hooks/use-add-to-cart-animation"
 import { getApiBaseUrl } from "@/lib/api/client"
 import { useWarehousesByCustomerBranch } from "@/lib/api/hooks"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
 import { formatPrice } from "@/lib/utils/currency"
-import { getDisplayImageUrl } from "@/lib/utils/image-url"
+import { getDisplayImageUrl, getThumbnailImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { PLACEHOLDER_IMAGE } from "@/features/products/all-products-adapter"
 import type { CatalogProduct, CatalogScheme } from "@/features/products/all-products-types"
+import { WishlistButton } from "@/components/wishlist/wishlist-button"
 import {
   IconFlame,
   IconGift,
@@ -73,9 +75,14 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
   const { data: warehousesData } = useWarehousesByCustomerBranch()
   const resolvedWarehouse = warehousesData?.default_warehouse || user?.defaultWarehouse || ""
   const [isMutating, setIsMutating] = useState(false)
-  const [imgSrc, setImgSrc] = useState(
-    () => getDisplayImageUrl(product.imageUrl, getApiBaseUrl()) || PLACEHOLDER_IMAGE
-  )
+  const { addButtonRef, playAddToCartAnimation } = useAddToCartAnimation()
+  const listImageSrc =
+    getThumbnailImageUrl(product.imageUrl, getApiBaseUrl()) || PLACEHOLDER_IMAGE || NO_IMAGE_SRC
+  const [imgSrc, setImgSrc] = useState(listImageSrc)
+
+  useEffect(() => {
+    setImgSrc(listImageSrc)
+  }, [listImageSrc])
 
   const cartItem = findCartLineByItemCode(cart?.items, product.id)
   const quantity = cartItem?.qty || 0
@@ -108,7 +115,8 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
 
   const handleAdd = useCallback(async () => {
     if (!user || !priceOk) return
-    setIsMutating(true)
+    const origin = addButtonRef.current?.getBoundingClientRect() ?? null
+    playAddToCartAnimation(origin)
     try {
       await addItem({
         item_code: product.id,
@@ -120,8 +128,6 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
     } catch (e) {
       console.error("Failed to add item:", e)
       toast.error(e instanceof Error ? e.message : "Could not add item to cart.")
-    } finally {
-      setIsMutating(false)
     }
   }, [
     user,
@@ -131,6 +137,8 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
     product.rate,
     product.unit,
     resolvedWarehouse,
+    addButtonRef,
+    playAddToCartAnimation,
   ])
 
   const handleInc = useCallback(async () => {
@@ -140,6 +148,7 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
       await updateItem(cartItem.name, { qty: quantity + 1 })
     } catch (e) {
       console.error("Failed to update item:", e)
+      toast.error(e instanceof Error ? e.message : "Could not update cart.")
     } finally {
       setIsMutating(false)
     }
@@ -153,12 +162,18 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
       else await updateItem(cartItem.name, { qty: quantity - 1 })
     } catch (e) {
       console.error("Failed to update item:", e)
+      toast.error(e instanceof Error ? e.message : "Could not update cart.")
     } finally {
       setIsMutating(false)
     }
   }, [cartItem, quantity, removeItem, updateItem])
 
   const handleImgError = () => {
+    const original = getDisplayImageUrl(product.imageUrl, getApiBaseUrl())
+    if (original && imgSrc !== original) {
+      setImgSrc(original)
+      return
+    }
     setImgSrc(PLACEHOLDER_IMAGE)
   }
 
@@ -208,6 +223,12 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
 
       {multiRibbon ? schemeBlock : null}
 
+      <WishlistButton
+        itemCode={product.id}
+        itemName={product.name}
+        className="top-[calc(var(--cp)+6px)] right-[calc(var(--cp)+6px)]"
+      />
+
       <Link
         href={`/products/${encodeURIComponent(product.id)}`}
         className="ap-img"
@@ -221,7 +242,13 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
             <span>Offered item</span>
           </div>
         ) : null}
-        <img src={imgSrc} alt="" loading="lazy" onError={handleImgError} />
+        <img
+          src={imgSrc}
+          alt={imgSrc === PLACEHOLDER_IMAGE || imgSrc === NO_IMAGE_SRC ? "No image available" : ""}
+          loading="lazy"
+          decoding="async"
+          onError={handleImgError}
+        />
       </Link>
 
       <div className="ap-info">
@@ -287,6 +314,7 @@ export const AllProductCard = ({ product, onNavigate }: AllProductCardProps) => 
         </div>
       ) : (
         <button
+          ref={addButtonRef}
           type="button"
           className="ap-add"
           onClick={handleAdd}

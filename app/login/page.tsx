@@ -12,10 +12,10 @@ import { cn } from "@/lib/utils"
 import { TenantLogo } from "@/components/tenant-logo"
 import { PortalLoginShell } from "@/components/portal-login-shell"
 import { StoreLoginShell } from "@/components/login/store-login-shell"
+import { LoginTradeBackdrop } from "@/components/login/login-trade-backdrop"
 import { useBrandOptional } from "@/components/brand-provider"
 import {
   LoginBox,
-  LoginBoxFooter,
   LoginCompanyStep,
   LoginPrimaryButton,
   LoginSupportLink,
@@ -34,7 +34,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
 export default function LoginPage() {
   const router = useRouter()
-  const { login } = useAuth()
+  const { login, isAuthenticated, isLoading: authLoading } = useAuth()
   const brand = useBrandOptional()
   const showLoginHighlights = Boolean(brand?.features.loginHighlights)
   const isBrandedTenant =
@@ -59,6 +59,11 @@ export default function LoginPage() {
   const [error, setError] = useState("")
   const [fieldError, setFieldError] = useState("")
   const [infoMessage, setInfoMessage] = useState("")
+
+  useEffect(() => {
+    if (authLoading || !isAuthenticated) return
+    router.replace("/")
+  }, [authLoading, isAuthenticated, router])
 
   useEffect(() => {
     const storedEmail = sessionStorage.getItem(LOGIN_EMAIL_KEY)
@@ -229,7 +234,7 @@ export default function LoginPage() {
       login(user)
       sessionStorage.removeItem(LOGIN_EMAIL_KEY)
       sessionStorage.removeItem(LOGIN_COMPANY_KEY)
-      router.push("/")
+      router.replace("/")
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message || "Login failed. Please check your password and try again.")
@@ -238,7 +243,6 @@ export default function LoginPage() {
       } else {
         setError("Login failed. Please check your password and try again.")
       }
-    } finally {
       setIsLoading(false)
     }
   }
@@ -285,7 +289,10 @@ export default function LoginPage() {
       className={cn(
         isHeroLogin && "shadow-[0_24px_70px_-28px_rgba(0,0,0,0.3)]",
         showLoginHighlights &&
-          "rounded-[28px] px-5 py-7 shadow-[0_1px_0_rgba(255,255,255,0.8)_inset,0_30px_60px_-20px_rgba(10,69,20,0.22),0_8px_20px_rgba(10,69,20,0.06)] dark:shadow-[0_30px_60px_-20px_rgba(0,0,0,0.55),0_8px_20px_rgba(0,0,0,0.35)] sm:px-7 sm:py-8"
+          "rounded-[28px] px-5 py-7 shadow-[0_1px_0_rgba(255,255,255,0.8)_inset,0_30px_60px_-20px_rgba(10,69,20,0.22),0_8px_20px_rgba(10,69,20,0.06)] dark:shadow-[0_30px_60px_-20px_rgba(0,0,0,0.55),0_8px_20px_rgba(0,0,0,0.35)] sm:px-7 sm:py-8",
+        !isHeroLogin &&
+          !showLoginHighlights &&
+          "max-w-[440px] rounded-[24px] border-border bg-card px-6 py-6 text-card-foreground shadow-[0_18px_48px_rgba(30,60,40,0.12)] sm:p-8 dark:shadow-[0_18px_48px_rgba(0,0,0,0.45)]"
       )}
     >
       {step === "entry" ? (
@@ -295,7 +302,9 @@ export default function LoginPage() {
               "text-center font-semibold leading-tight text-[#1A2330] dark:text-[#F2F5F2]",
               showLoginHighlights
                 ? "mb-1.5 text-[30px]"
-                : "mb-1 text-[26px]"
+                : !isHeroLogin
+                  ? "mb-1.5 text-[28px] font-bold text-foreground"
+                  : "mb-1 text-[26px]"
             )}
           >
             Welcome back
@@ -303,7 +312,11 @@ export default function LoginPage() {
           <p
             className={cn(
               "text-center text-[#5B6675] dark:text-[#9AA3AF]",
-              showLoginHighlights ? "mb-6 text-base" : "mb-4 text-sm"
+              showLoginHighlights
+                ? "mb-6 text-base"
+                : !isHeroLogin
+                  ? "mb-4 text-[15px] text-muted-foreground"
+                  : "mb-4 text-sm"
             )}
           >
             Use your registered email or mobile.
@@ -330,7 +343,6 @@ export default function LoginPage() {
           </LoginPrimaryButton>
 
           <LoginSupportLink />
-          <LoginBoxFooter />
         </form>
       ) : step === "company" ? (
         <LoginCompanyStep
@@ -340,6 +352,7 @@ export default function LoginPage() {
           pendingFlow={pendingFlow}
           onSelect={handleCompanySelect}
           onBack={handleBackToEntry}
+          showSignupFooter={false}
         />
       ) : selectedCompany ? (
         <LoginPasswordStep
@@ -372,30 +385,25 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="relative flex h-[calc(100dvh-4rem)] max-h-[calc(100dvh-4rem)] flex-col overflow-hidden bg-background">
-      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-        <div className="absolute top-[-10%] left-[-10%] h-[40%] w-[40%] rounded-full bg-primary/5 blur-[120px]" />
-        <div className="absolute right-[-10%] bottom-[-10%] h-[40%] w-[40%] rounded-full bg-primary/10 blur-[120px]" />
-      </div>
+    <div className="relative flex min-h-[calc(100dvh-4.75rem)] flex-col overflow-x-hidden bg-[#f7f8f3] text-foreground dark:bg-background">
+      <LoginTradeBackdrop />
 
-      <main className="relative z-10 flex min-h-0 flex-1 items-center justify-center px-4 text-center">
-        <div className="relative w-full max-w-[440px]">
-          <div className="absolute bottom-full left-1/2 mb-14 w-[min(100vw-2rem,48rem)] -translate-x-1/2">
-            {isBrandedTenant && brand?.branding.logoUrl && (
-              <div className="mb-2 flex justify-center">
-                <TenantLogo className="h-12 w-12 md:h-14 md:w-14" size={56} priority />
-              </div>
-            )}
-            <h1 className="mb-1.5 text-3xl font-bold tracking-tight sm:text-4xl md:text-5xl">
-              {productName}
-            </h1>
-            <p className="text-base text-muted-foreground">
-              Place Order · Get Quote · Ledger · Payment
-            </p>
-          </div>
-
-          {loginCard}
+      <main className="relative z-10 flex flex-1 flex-col items-center gap-7 px-5 pt-12 pb-[140px]">
+        <div className="flex w-full max-w-3xl flex-col items-center gap-2 text-center">
+          {isBrandedTenant && brand?.branding.logoUrl && (
+            <div className="mb-2 flex justify-center">
+              <TenantLogo className="h-12 w-12 md:h-14 md:w-14" size={56} priority />
+            </div>
+          )}
+          <h1 className="m-0 text-[32px] leading-[1.15] font-bold text-foreground sm:text-5xl">
+            {productName}
+          </h1>
+          <p className="m-0 text-[19px] text-muted-foreground">
+            Place Order · Ledger · Payment
+          </p>
         </div>
+
+        {loginCard}
       </main>
     </div>
   )

@@ -118,7 +118,7 @@ export const ImageLightbox = ({
         onClick={(e) => e.stopPropagation()}
         onWheel={handleWheel}
         onError={(e) => {
-          ;(e.target as HTMLImageElement).src = "/placeholder.svg"
+          ;(e.target as HTMLImageElement).src = "/no-image.svg"
         }}
       />
     </div>,

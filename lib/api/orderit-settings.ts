@@ -49,6 +49,14 @@ export const validateOrderitSession = async (): Promise<boolean> => {
 const SETTINGS_TTL_MS = 60_000
 let settingsCache: { value: OrderitSettings | null; at: number } | null = null
 let settingsInFlight: Promise<OrderitSettings | null> | null = null
+let settingsGeneration = 0
+
+/** Settings belong to one customer's company, so logout must drop them. */
+export const resetOrderitSettingsCache = () => {
+  settingsGeneration += 1
+  settingsCache = null
+  settingsInFlight = null
+}
 
 /**
  * Fetch OrderIT settings before product APIs.
@@ -61,21 +69,24 @@ export const fetchOrderitSettings = async (): Promise<OrderitSettings | null> =>
   }
   if (settingsInFlight) return settingsInFlight
 
-  settingsInFlight = (async () => {
+  const generation = settingsGeneration
+  const request = (async () => {
     try {
       const response = await requestOrderitSettings()
       const value = parseOrderitSettingsResponse(response)
-      settingsCache = { value, at: Date.now() }
+      // A reply that arrives after logout must not fill the next session's cache.
+      if (generation === settingsGeneration) settingsCache = { value, at: Date.now() }
       return value
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) throw err
       return null
     } finally {
-      settingsInFlight = null
+      if (generation === settingsGeneration) settingsInFlight = null
     }
   })()
 
-  return settingsInFlight
+  settingsInFlight = request
+  return request
 }
 
 export type ProductRequestExtras = {

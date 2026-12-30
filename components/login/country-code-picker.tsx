@@ -269,6 +269,7 @@ export const CountryCodePicker = ({
         ref={listRef}
         id="cc-list"
         role="listbox"
+        data-lenis-prevent
         className={cn(
           "m-0 min-h-0 flex-1 list-none overflow-y-auto overscroll-contain px-2 pb-3",
           isCompact && "max-h-[55vh]"

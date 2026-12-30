@@ -7,6 +7,7 @@ import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useCustomerName, useCustomerStatement } from "@/lib/api/hooks"
 import { useAuth } from "@/lib/auth/context"
+import { getStatementRangeError } from "@/lib/orders/date-range"
 import { AlertCircle, Download, ExternalLink, FileText, Loader, ZoomIn, ZoomOut } from "lucide-react"
 import Link from "next/link"
 import { useEffect, useRef, useState } from "react"
@@ -15,15 +16,17 @@ export default function StatementsPage() {
   const { user, isAuthenticated } = useAuth()
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
-  const [submitted, setSubmitted] = useState(false)
+  // The range that was generated. Editing the date fields does nothing until Generate.
+  const [range, setRange] = useState<{ start: string; end: string } | null>(null)
+  const submitted = range !== null
 
   // ERPNext Customer.customer_name for display and for get_customer_statement_url (server matches on customer_name).
   const { data: customerName, isLoading: isNameLoading } = useCustomerName(user?.customerId ?? null)
 
-  const { data: statementUrl, isLoading, error } = useCustomerStatement(
-    submitted && customerName ? customerName : null,
-    submitted ? startDate : null,
-    submitted ? endDate : null
+  const { data: statementUrl, isLoading, error, mutate } = useCustomerStatement(
+    range && customerName ? customerName : null,
+    range?.start ?? null,
+    range?.end ?? null
   )
 
   // Manage object URL lifecycle
@@ -87,23 +90,25 @@ export default function StatementsPage() {
       return
     }
 
-    if (!startDate || !endDate) {
-      alert("Please select both start and end dates")
+    const rangeError = getStatementRangeError(startDate, endDate)
+    if (rangeError) {
+      alert(rangeError)
       return
     }
 
-    if (new Date(startDate) > new Date(endDate)) {
-      alert("Start date must be before end date")
+    if (range?.start === startDate && range.end === endDate) {
+      void mutate()
       return
     }
-
-    setSubmitted(true)
+    setRange({ start: startDate, end: endDate })
   }
 
   const handleReset = () => {
     setStartDate("")
     setEndDate("")
-    setSubmitted(false)
+    // The preview's object URL is revoked on reset, so drop it from the cache too.
+    void mutate(undefined, { revalidate: false })
+    setRange(null)
   }
 
   return (
@@ -133,7 +138,7 @@ export default function StatementsPage() {
                     <p className="text-sm font-medium">{customerName ?? user.customerId}</p>
                     <p className="text-xs text-muted-foreground mt-1">{user.companyName}</p>
                     {isNameLoading && (
-                      <p className="text-xs text-muted-foreground mt-2">Loading customer name…</p>
+                      <Skeleton className="mt-2 h-3 w-32" aria-label="Loading customer name" />
                     )}
                   </div>
                 </div>
@@ -255,7 +260,7 @@ export default function StatementsPage() {
                         Statement Generated
                       </h3>
                       <p className="text-sm text-muted-foreground mt-1">
-                        {startDate} to {endDate}
+                        {range?.start} to {range?.end}
                       </p>
                     </div>
                     <Badge className="bg-green-500/10 text-green-700 dark:text-green-400">
@@ -295,7 +300,10 @@ export default function StatementsPage() {
                           </div>
                         </div>
 
-                        <div className="rounded border border-border overflow-auto max-h-[min(85vh,1200px)] bg-background">
+                        <div
+                          data-lenis-prevent
+                          className="rounded border border-border overflow-auto max-h-[min(85vh,1200px)] bg-background"
+                        >
                           <iframe
                             src={statementUrl.url}
                             className="w-full border-0 block"

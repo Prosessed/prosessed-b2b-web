@@ -101,7 +101,7 @@ export const QuantityPricingTable = ({
       </div>
 
       <div className="qpt-scroll rounded-lg border border-[color:var(--marketplace-line)]">
-        <div className="qpt-body-scroll">
+        <div className="qpt-body-scroll" data-lenis-prevent>
           {/* Single table: Min. qty + Price scroll horizontally together; Unit column sticky (Design 1). */}
           <table className="qpt text-sm min-w-[min(100%,320px)] w-full">
             <thead className="sticky top-0 z-[3]">

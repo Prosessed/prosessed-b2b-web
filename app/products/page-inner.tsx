@@ -14,10 +14,20 @@ import { useRouter, useSearchParams } from "next/navigation"
 import {
   fetchCatalogueCardPage,
   useItems,
+  useMostBoughtItems,
   useSearch,
   useWarehousesByCustomerBranch,
 } from "@/lib/api/hooks"
 import { useAuth } from "@/lib/auth/context"
+import { isSearchableTerm } from "@/lib/search/searchable"
+import {
+  applyFilterPatch,
+  CATALOGUE_SCAN_CAP,
+  catalogueServerKey,
+  catalogueSource,
+  isCatalogueTruncated,
+  needsFullCatalogue,
+} from "@/lib/products/catalogue-query"
 import { useItemGroupTree } from "@/hooks/useItemGroupTree"
 import {
   adaptBrandCounts,
@@ -56,7 +66,9 @@ const PAGE_SIZE = 20
 /** Same listing API — larger pages while a client filter needs the rest of the catalogue. */
 const FILTER_FILL_PAGE_SIZE = 100
 const FILTER_FILL_BATCH = 3
-const FILTER_FILL_MAX_PAGES = 20
+const FILTER_FILL_MAX_PAGES = CATALOGUE_SCAN_CAP / FILTER_FILL_PAGE_SIZE
+/** Search and bought results can only be paged 20 at a time. */
+const PAGED_SOURCE_MAX_PAGES = CATALOGUE_SCAN_CAP / PAGE_SIZE
 
 const listingRowsFromPayload = (data: any): any[] => {
   if (!data) return []
@@ -98,28 +110,55 @@ const maxLoadedPage = (pages: Set<number>): number => {
   return max
 }
 
-const getLeafCategories = (tree: any[]): CategoryOption[] => {
-  const out: CategoryOption[] = []
-  const walk = (nodes: any[]) => {
-    for (const node of nodes) {
-      const kids = node.children
-      if (kids && kids.length > 0) {
-        walk(kids)
-        continue
-      }
-      if (node.value && node.value !== "All Item Groups") {
-        out.push({
-          value: node.value,
-          label: node.title || node.label || node.value,
-          image: typeof node.image === "string" ? node.image : undefined,
-        })
-      }
-    }
-  }
-  if (tree.length > 0 && tree[0].children) walk(tree[0].children)
-  else walk(tree)
-  return out
+type ItemGroupTreeNode = {
+  value?: string
+  title?: string
+  label?: string
+  image?: string
+  custom_priority_rank?: number | string | null
+  children?: ItemGroupTreeNode[]
 }
+
+const priorityRank = (rank: ItemGroupTreeNode["custom_priority_rank"]) => {
+  if (rank == null || rank === "") return null
+  const parsed = Number(rank)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+const compareItemGroups = (a: ItemGroupTreeNode, b: ItemGroupTreeNode) => {
+  const rankA = priorityRank(a.custom_priority_rank)
+  const rankB = priorityRank(b.custom_priority_rank)
+  if (rankA != null && rankB != null && rankA !== rankB) return rankA - rankB
+  if (rankA != null && rankB == null) return -1
+  if (rankA == null && rankB != null) return 1
+  const labelA = a.title || a.label || a.value || ""
+  const labelB = b.title || b.label || b.value || ""
+  return labelA.localeCompare(labelB, undefined, { sensitivity: "base" })
+}
+
+const toCategoryTree = (nodes: ItemGroupTreeNode[]): CategoryOption[] =>
+  [...nodes]
+    .filter((node) => node.value && node.value !== "All Item Groups")
+    .sort(compareItemGroups)
+    .map((node) => {
+      const children = toCategoryTree(node.children || [])
+      return {
+        value: node.value as string,
+        label: node.title || node.label || (node.value as string),
+        image: typeof node.image === "string" ? node.image : undefined,
+        children: children.length ? children : undefined,
+      }
+    })
+
+const getCategoryTree = (tree: ItemGroupTreeNode[]): CategoryOption[] => {
+  if (tree.length > 0 && tree[0]?.value === "All Item Groups") {
+    return toCategoryTree(tree[0].children || [])
+  }
+  return toCategoryTree(tree)
+}
+
+const flattenCategories = (nodes: CategoryOption[]): CategoryOption[] =>
+  nodes.flatMap((node) => [node, ...flattenCategories(node.children || [])])
 
 const slugify = (value: string) =>
   value
@@ -128,6 +167,22 @@ const slugify = (value: string) =>
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
+
+const siteHeaderHeight = () => {
+  const siteHeader = document.querySelector<HTMLElement>("header.site-chrome")
+  return Math.ceil(siteHeader?.getBoundingClientRect().height ?? 0)
+}
+
+/** Keep the catalogue title and filter bar below the sticky site header. */
+const scrollCatalogueHeaderIntoView = (head: HTMLDivElement | null) => {
+  if (!head) return
+  const headerHeight = siteHeaderHeight()
+  const rect = head.getBoundingClientRect()
+  if (rect.top >= headerHeight && rect.top < window.innerHeight) return
+  document.documentElement.style.setProperty("--site-header-h", `${headerHeight}px`)
+  head.style.scrollMarginTop = `${headerHeight + 12}px`
+  head.scrollIntoView({ block: "start" })
+}
 
 export default function ProductsPageInner() {
   const searchParams = useSearchParams()
@@ -162,6 +217,10 @@ export default function ProductsPageInner() {
   /** True after the current serverKey's first catalogue page is written into pool */
   const [poolHydrated, setPoolHydrated] = useState(false)
   const [filterFillActive, setFilterFillActive] = useState(false)
+  const [filterFillFailed, setFilterFillFailed] = useState(false)
+  const [fillAttempt, setFillAttempt] = useState(0)
+  /** Bumped on every query reset so the pool effect runs again with cached data. */
+  const [resetEpoch, setResetEpoch] = useState(0)
 
   const { data: categoryTree } = useItemGroupTree(false)
   const { data: warehousesData } = useWarehousesByCustomerBranch()
@@ -171,21 +230,27 @@ export default function ProductsPageInner() {
   const apiTotalRef = useRef(0)
   apiTotalRef.current = apiTotal
   const categories = useMemo(
-    () => getLeafCategories(categoryTree || []),
+    () => getCategoryTree(categoryTree || []),
     [categoryTree]
   )
+  const categoryOptions = useMemo(() => flattenCategories(categories), [categories])
 
   const resolvedCategory = useMemo(() => {
     if (!filters.category) return undefined
-    if (categories.some((c) => c.value === filters.category)) return filters.category
+    if (categoryOptions.some((c) => c.value === filters.category)) return filters.category
     const normalized = slugify(filters.category)
     return (
-      categories.find((c) => slugify(c.value) === normalized || slugify(c.label) === normalized)
+      categoryOptions.find((c) => slugify(c.value) === normalized || slugify(c.label) === normalized)
         ?.value || filters.category
     )
-  }, [filters.category, categories])
+  }, [filters.category, categoryOptions])
 
-  const isSearch = filters.q.length >= 2
+  const source = catalogueSource(filters)
+  const isSearch = source === "search"
+  const isBought = source === "bought"
+  /** Punctuation-only terms are never sent, so there is nothing to wait for. */
+  const unsearchable = isSearch && !isSearchableTerm(filters.q)
+  const needsSort = needsFullCatalogue(filters.sort)
 
   /**
    * Server-backed query — exclude sort (price/name are client-side; sortByQty is stock).
@@ -193,12 +258,13 @@ export default function ProductsPageInner() {
    */
   const serverKey = useMemo(
     () =>
-      JSON.stringify({
-        c: resolvedCategory || "",
-        b: [...filters.brands].sort(),
+      catalogueServerKey({
+        category: resolvedCategory,
+        brands: filters.brands,
         q: filters.q,
+        bought: isBought,
       }),
-    [resolvedCategory, filters.brands, filters.q]
+    [resolvedCategory, filters.brands, filters.q, isBought]
   )
 
   // Until the reset effect runs, force page 1 so we never fetch the wrong page
@@ -211,13 +277,30 @@ export default function ProductsPageInner() {
     error: itemsError,
     mutate: mutateItems,
   } = useItems({
-    item_group: !isSearch ? resolvedCategory : undefined,
-    page: !isSearch ? requestPage : undefined,
-    page_size: !isSearch ? PAGE_SIZE : undefined,
+    item_group: source === "listing" ? resolvedCategory : undefined,
+    page: source === "listing" ? requestPage : undefined,
+    page_size: source === "listing" ? PAGE_SIZE : undefined,
     filterByBrand:
-      !isSearch && filters.brands.length > 0 ? filters.brands : undefined,
-    enabled: !isSearch,
+      source === "listing" && filters.brands.length > 0 ? filters.brands : undefined,
+    enabled: source === "listing",
   })
+
+  const {
+    data: boughtData,
+    isLoading: boughtLoading,
+    isValidating: boughtValidating,
+    error: boughtError,
+    mutate: mutateBought,
+  } = useMostBoughtItems(
+    isBought
+      ? {
+          page: requestPage,
+          page_size: PAGE_SIZE,
+          time_frame: "6 months",
+          filterByBrand: filters.brands.length > 0 ? filters.brands : undefined,
+        }
+      : undefined
+  )
 
   const {
     data: searchData,
@@ -227,28 +310,33 @@ export default function ProductsPageInner() {
     mutate: mutateSearch,
   } = useSearch(isSearch ? filters.q : "", requestPage, PAGE_SIZE)
 
-  const isLoading = isSearch ? searchLoading : itemsLoading
-  const isValidating = isSearch ? searchValidating : itemsValidating
-  const error = isSearch ? searchError : itemsError
+  const isLoading = isSearch ? searchLoading : isBought ? boughtLoading : itemsLoading
+  const isValidating = isSearch
+    ? searchValidating
+    : isBought
+      ? boughtValidating
+      : itemsValidating
+  const error = isSearch ? searchError : isBought ? boughtError : itemsError
+  const listData = isBought ? boughtData : itemsData
 
   const rawPageItems = useMemo(() => {
     if (isSearch) return searchData?.items || searchData?.message?.items || []
     return (
-      itemsData?.message?.items ||
-      itemsData?.message?.data ||
-      itemsData?.message?.item_list ||
-      itemsData?.items ||
+      listData?.message?.items ||
+      listData?.message?.data ||
+      listData?.message?.item_list ||
+      listData?.items ||
       []
     )
-  }, [isSearch, searchData, itemsData])
+  }, [isSearch, searchData, listData])
 
   const pagination = isSearch
     ? searchData?.pagination || searchData?.message?.pagination
-    : itemsData?.message?.pagination
+    : listData?.message?.pagination
 
   const brandsRaw = isSearch
     ? searchData?.brands || searchData?.message?.brands
-    : itemsData?.message?.brands
+    : listData?.message?.brands
 
   /** Instant client-side filters (incl. tags) — do not refetch / clear pool */
   const clientFilterState = useMemo(
@@ -303,6 +391,24 @@ export default function ProductsPageInner() {
     [serverKey, clientFilterState]
   )
 
+  useLayoutEffect(() => {
+    const syncHeaderHeight = () => {
+      document.documentElement.style.setProperty(
+        "--site-header-h",
+        `${siteHeaderHeight()}px`
+      )
+    }
+    syncHeaderHeight()
+    const siteHeader = document.querySelector<HTMLElement>("header.site-chrome")
+    const observer = siteHeader ? new ResizeObserver(syncHeaderHeight) : null
+    if (siteHeader && observer) observer.observe(siteHeader)
+    window.addEventListener("resize", syncHeaderHeight)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener("resize", syncHeaderHeight)
+    }
+  }, [])
+
   // Scroll grid to top when client filters change (pool kept)
   const clientKeyRef = useRef("")
   useEffect(() => {
@@ -311,7 +417,7 @@ export default function ProductsPageInner() {
     const isFirst = clientKeyRef.current === ""
     clientKeyRef.current = key
     if (isFirst || restoringScroll.current) return
-    gridTopRef.current?.scrollIntoView({ block: "start" })
+    scrollCatalogueHeaderIntoView(gridTopRef.current)
   }, [clientFilterState])
 
   // Append each catalogue API page into the unfiltered pool.
@@ -327,10 +433,12 @@ export default function ProductsPageInner() {
       setPool([])
       setPoolHydrated(false)
       setFilterFillActive(false)
+      setFilterFillFailed(false)
       setHasNext(true)
       setApiTotal(0)
+      setResetEpoch((n) => n + 1)
       if (!restoringScroll.current) {
-        gridTopRef.current?.scrollIntoView({ block: "start" })
+        scrollCatalogueHeaderIntoView(gridTopRef.current)
       }
       return
     }
@@ -340,7 +448,7 @@ export default function ProductsPageInner() {
     if (isLoading || (isValidating && !loadedPages.current.has(requestPage))) return
     // Auth / SWR key not ready yet — do not treat "no data" as an empty page 1
     if (authLoading || !user) return
-    const pagePayload = isSearch ? searchData : itemsData
+    const pagePayload = isSearch ? searchData : listData
     if (pagePayload == null) return
 
     const gen = requestGen.current
@@ -355,7 +463,7 @@ export default function ProductsPageInner() {
 
     const totalCandidate = isSearch
       ? searchData?.total_records
-      : itemsData?.total_records
+      : listData?.total_records
     const totalFromApi =
       typeof pagination?.total_records === "number"
         ? pagination.total_records
@@ -396,14 +504,21 @@ export default function ProductsPageInner() {
     pagination,
     isSearch,
     searchData,
-    itemsData,
+    listData,
     brandsRaw,
+    resetEpoch,
   ])
 
   // Client filters only see loaded rows — fetch remaining listing pages in parallel.
   useEffect(() => {
-    if (isSearch || !user || !poolHydrated || !clientFiltersNeedCatalogueScan) {
+    if (
+      source !== "listing" ||
+      !user ||
+      !poolHydrated ||
+      !(clientFiltersNeedCatalogueScan || needsSort)
+    ) {
       setFilterFillActive(false)
+      setFilterFillFailed(false)
       if (poolHydrated && loadedPages.current.size > 0) {
         setPage((p) => Math.max(p, maxLoadedPage(loadedPages.current)))
       }
@@ -418,6 +533,7 @@ export default function ProductsPageInner() {
     let cancelled = false
     const gen = requestGen.current
     setFilterFillActive(true)
+    setFilterFillFailed(false)
 
     const run = async () => {
       try {
@@ -520,6 +636,7 @@ export default function ProductsPageInner() {
         }
       } catch {
         loadingMoreLock.current = false
+        if (!cancelled && gen === requestGen.current) setFilterFillFailed(true)
       } finally {
         if (!cancelled && gen === requestGen.current) {
           setFilterFillActive(false)
@@ -531,14 +648,17 @@ export default function ProductsPageInner() {
     return () => {
       cancelled = true
     }
+    // filters.brands is a new array on every URL change; serverKey covers it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    isSearch,
+    source,
     user,
     poolHydrated,
     clientFiltersNeedCatalogueScan,
+    needsSort,
+    fillAttempt,
     hasNext,
     resolvedCategory,
-    filters.brands,
     serverKey,
   ])
 
@@ -595,7 +715,7 @@ export default function ProductsPageInner() {
 
   const handleChangeFilters = useCallback(
     (patch: Partial<CatalogFilters>) => {
-      pushFilters({ ...filters, ...patch })
+      pushFilters(applyFilterPatch(filters, patch))
     },
     [filters, pushFilters]
   )
@@ -615,13 +735,15 @@ export default function ProductsPageInner() {
 
   const handleSelectCategory = useCallback(
     (value: string | undefined) => {
-      pushFilters({ ...filters, category: value })
+      const next = applyFilterPatch(filters, { category: value })
+      const qs = catalogFiltersToQuery(next).toString()
+      router.push(qs ? `/products?${qs}` : "/products", { scroll: false })
       if (isMobile) {
         setDrawerOpen(false)
         filtersBtnRef.current?.focus()
       }
     },
-    [filters, pushFilters, isMobile]
+    [filters, router, isMobile]
   )
 
   const handleSortChange = (e: ChangeEvent<HTMLSelectElement>) => {
@@ -682,39 +804,64 @@ export default function ProductsPageInner() {
     }
   }, [drawerOpen])
 
-  // Infinite scroll — next listing/search page only (no extra catalogue APIs)
+  const loadNextCataloguePage = useCallback(() => {
+    if (loadingMoreLock.current) return
+    if (isLoading || isValidating) return
+    if (!hasNext) return
+    if (clientFiltersNeedCatalogueScan && filterFillActive) return
+    if (source !== "listing" && requestPage >= PAGED_SOURCE_MAX_PAGES) return
+    if (
+      loadedPages.current.has(requestPage) &&
+      (items.length > 0 || pool.length > 0)
+    ) {
+      loadingMoreLock.current = true
+      setPage((current) => Math.max(current, requestPage) + 1)
+    }
+  }, [
+    clientFiltersNeedCatalogueScan,
+    filterFillActive,
+    hasNext,
+    isLoading,
+    isValidating,
+    items.length,
+    pool.length,
+    requestPage,
+    source,
+  ])
+
+  // Search and bought results have no bulk fetch: page through them to sort.
+  useEffect(() => {
+    if (source === "listing" || !needsSort) return
+    if (!poolHydrated || !hasNext || error) return
+    loadNextCataloguePage()
+  }, [source, needsSort, poolHydrated, hasNext, error, loadNextCataloguePage])
+
+  const handleLoadMore = () => {
+    loadNextCataloguePage()
+  }
+
+  // First extra page loads on scroll. Later pages wait for Load more.
   useEffect(() => {
     const el = moreRef.current
     if (!el) return
+    if (needsSort || filterFillFailed) return
+    if (requestPage >= 2 && !clientFiltersNeedCatalogueScan) return
     const io = new IntersectionObserver(
       (entries) => {
-        const hit = entries.some((e) => e.isIntersecting)
+        const hit = entries.some((entry) => entry.isIntersecting)
         if (!hit) return
-        if (loadingMoreLock.current) return
-        if (isLoading || isValidating) return
-        if (!hasNext) return
-        if (clientFiltersNeedCatalogueScan && filterFillActive) return
-        if (
-          loadedPages.current.has(requestPage) &&
-          (items.length > 0 || pool.length > 0)
-        ) {
-          loadingMoreLock.current = true
-          setPage((p) => Math.max(p, requestPage) + 1)
-        }
+        loadNextCataloguePage()
       },
       { rootMargin: "240px 0px" }
     )
     io.observe(el)
     return () => io.disconnect()
   }, [
-    isLoading,
-    isValidating,
-    hasNext,
-    requestPage,
-    items.length,
-    pool.length,
     clientFiltersNeedCatalogueScan,
-    filterFillActive,
+    loadNextCataloguePage,
+    requestPage,
+    needsSort,
+    filterFillFailed,
   ])
 
   // Scroll restore when returning from item detail
@@ -749,7 +896,13 @@ export default function ProductsPageInner() {
   const handleRetry = () => {
     loadedPages.current.delete(page)
     loadingMoreLock.current = false
+    if (filterFillFailed) {
+      setFilterFillFailed(false)
+      setFillAttempt((n) => n + 1)
+      return
+    }
     if (isSearch) mutateSearch()
+    else if (isBought) mutateBought()
     else mutateItems()
   }
 
@@ -759,11 +912,15 @@ export default function ProductsPageInner() {
   }, [error])
 
   const activeFilterCount = countActiveSidebarFilters(filters)
-  const shown = items.length
-  const displayTotal = clientFiltersNeedCatalogueScan ? shown : apiTotal || shown
-  const cataloguePayload = isSearch ? searchData : itemsData
+  const displayTotal = clientFiltersNeedCatalogueScan
+    ? items.length
+    : apiTotal
+      ? Math.max(apiTotal, pool.length)
+      : items.length
+  const cataloguePayload = isSearch ? searchData : listData
   // Session / fetch / pool not hydrated yet — skeletons only, never empty flash
   const waitingForCatalogue =
+    !unsearchable &&
     !error &&
     items.length === 0 &&
     (authLoading ||
@@ -771,9 +928,25 @@ export default function ProductsPageInner() {
       isLoading ||
       cataloguePayload == null ||
       !poolHydrated)
-  const showInitialSkeleton = waitingForCatalogue && !error
+  // Top selling is a catalogue-wide flag. Do not flash the few matches from
+  // the first page while the remaining pages are still loading.
+  // A sorted or top-selling list is only right once everything is loaded.
+  const topFilterScanPending =
+    ((Boolean(filters.top) && source === "listing") || needsSort) &&
+    poolHydrated &&
+    !error &&
+    !filterFillFailed &&
+    (filterFillActive || hasNext) &&
+    (source === "listing" || requestPage < PAGED_SOURCE_MAX_PAGES)
+  const showInitialSkeleton =
+    (waitingForCatalogue || topFilterScanPending) && !error
+  /** A partly loaded list must never be presented as sorted. */
+  const sortIncomplete = needsSort && (filterFillFailed || Boolean(error))
+  const gridItems = topFilterScanPending || sortIncomplete ? [] : items
+  const shown = gridItems.length
   const filterSearching =
     hasInstantClientFilters &&
+    !topFilterScanPending &&
     items.length === 0 &&
     pool.length > 0 &&
     (hasNext || isLoading || isValidating || filterFillActive) &&
@@ -796,18 +969,39 @@ export default function ProductsPageInner() {
   const catalogueResolvedEmpty =
     poolHydrated && !isLoading && pool.length === 0 && items.length === 0
   const showEmpty =
-    !error &&
+    unsearchable ||
+    (!error &&
+      !filterFillFailed &&
+      !showInitialSkeleton &&
+      !waitingForCatalogue &&
+      !filterSearching &&
+      !topFilterScanPending &&
+      items.length === 0 &&
+      (clientFilterEmptiedPool || catalogueResolvedEmpty))
+  const showLoadFailed =
+    sortIncomplete || ((Boolean(error) || filterFillFailed) && items.length === 0)
+  const showTruncated =
+    (needsSort || clientFiltersNeedCatalogueScan) &&
     !showInitialSkeleton &&
-    !waitingForCatalogue &&
-    !filterSearching &&
-    items.length === 0 &&
-    (clientFilterEmptiedPool || catalogueResolvedEmpty)
+    isCatalogueTruncated(apiTotal)
   const reachedEnd =
     !hasNext &&
     !filterFillActive &&
     items.length > 0 &&
     !isLoading &&
-    !isValidating
+    !isValidating &&
+    !sortIncomplete &&
+    !filterFillFailed
+  const showLoadMoreButton =
+    hasNext &&
+    requestPage >= 2 &&
+    !clientFiltersNeedCatalogueScan &&
+    !needsSort &&
+    !filterFillActive &&
+    !showInitialSkeleton &&
+    !showMoreSkeleton &&
+    items.length > 0 &&
+    !error
 
   const bodyClass = [
     "ap-body",
@@ -818,7 +1012,7 @@ export default function ProductsPageInner() {
     .join(" ")
 
   return (
-    <div className="ap mx-auto w-full max-w-[1240px] min-w-0">
+    <div className="ap mx-auto w-full max-w-[1240px] min-w-0 bg-background">
       <div className={bodyClass}>
         <AllProductsSidebar
           filters={{ ...filters, category: resolvedCategory }}
@@ -875,11 +1069,13 @@ export default function ProductsPageInner() {
                 </span>
               </button>
               <div>
-                <h1>All Products</h1>
+                <h1>{isBought ? "Previously bought" : "All Products"}</h1>
                 <div className="ap-count" aria-live="polite">
-                  {showInitialSkeleton
-                    ? "Loading…"
-                    : `Showing ${shown.toLocaleString("en-AU")} of ${displayTotal.toLocaleString("en-AU")} items`}
+                  {showInitialSkeleton ? (
+                    <span className="inline-block h-4 w-40 animate-shimmer rounded bg-muted/60" aria-label="Loading products" />
+                  ) : (
+                    `Showing ${shown.toLocaleString("en-AU")} of ${displayTotal.toLocaleString("en-AU")} items`
+                  )}
                 </div>
               </div>
             </div>
@@ -936,7 +1132,7 @@ export default function ProductsPageInner() {
             className={`ap-grid${showEmpty ? " is-empty" : ""}`}
             style={{ ["--cols" as string]: String(filters.cols) } as CSSProperties}
           >
-            {error && items.length === 0 && (
+            {showLoadFailed && (
               <div className="ap-error">
                 <p>Could not load products.</p>
                 <button type="button" onClick={handleRetry}>
@@ -945,16 +1141,21 @@ export default function ProductsPageInner() {
               </div>
             )}
 
-            {showEmpty && (
-              <AllProductsEmpty variant={isSearch ? "search" : "filters"} />
-            )}
+            {showEmpty &&
+              (isBought && pool.length === 0 ? (
+                <div className="ap-error">
+                  <p>You haven&apos;t bought anything in the last 6 months.</p>
+                </div>
+              ) : (
+                <AllProductsEmpty variant={isSearch ? "search" : "filters"} />
+              ))}
 
             {showInitialSkeleton &&
               Array.from({ length: Math.min(filters.cols * 2, 8) }).map((_, i) => (
                 <AllProductSkeleton key={`sk-i-${i}`} />
               ))}
 
-            {items.map((p) => (
+            {gridItems.map((p) => (
               <AllProductCard
                 key={p.id}
                 product={p}
@@ -971,21 +1172,39 @@ export default function ProductsPageInner() {
           <div className="ap-more" ref={moreRef}>
             {(showMoreSkeleton || (filterFillActive && hasNext)) && (
               <>
-                <div className="ap-spin" aria-hidden />
-                <span>
+                <span className="sr-only">
                   {filterSearching
-                    ? "Looking for matching products..."
-                    : "Loading more products..."}
+                    ? "Looking for matching products"
+                    : "Loading more products"}
                 </span>
               </>
             )}
+            {showLoadMoreButton ? (
+              <button
+                type="button"
+                className="ap-load-more"
+                onClick={handleLoadMore}
+                aria-label="Load 20 more products"
+              >
+                Load more
+              </button>
+            ) : null}
             {reachedEnd && (
               <span>
                 You&apos;ve reached the end · {displayTotal.toLocaleString("en-AU")}{" "}
                 items
               </span>
             )}
-            {error && items.length > 0 && (
+            {showTruncated && (
+              <span>
+                Only the first {CATALOGUE_SCAN_CAP.toLocaleString("en-AU")} of{" "}
+                {apiTotal.toLocaleString("en-AU")} items are sorted and filtered.
+              </span>
+            )}
+            {filterFillFailed && !showLoadFailed && (
+              <span>Some products could not be loaded, so results may be incomplete.</span>
+            )}
+            {(error || filterFillFailed) && !showLoadFailed && items.length > 0 && (
               <button type="button" className="ap-add" style={{ width: "auto", padding: "0 16px" }} onClick={handleRetry}>
                 Retry
               </button>

@@ -31,6 +31,11 @@ type RequestOptions = RequestInit & {
    * Used for pre-login calls (OTP request, company details, etc.).
    */
   anonymous?: boolean
+  /**
+   * When true, expected failures still throw but are not written to the console.
+   * Use for optional endpoints that older tenants may not ship.
+   */
+  quiet?: boolean
 }
 
 /* ============================================================
@@ -99,7 +104,7 @@ const proxyFetch = (
 ============================================================ */
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public code?: string) {
     super(message)
     this.name = "ApiError"
   }
@@ -416,6 +421,7 @@ export const apiClient = {
     }>("/api/method/prosessed_orderit.api.get_company_details", {
       method: "GET",
       anonymous: true,
+      quiet: true,
     })
     const msg = data?.message ?? (data as Record<string, string>)
     return {
@@ -433,6 +439,7 @@ export const apiClient = {
   async request<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
     const baseUrl = getApiBaseUrl()
     const anonymous = Boolean(options.anonymous)
+    const quiet = Boolean(options.quiet)
     const url = `${baseUrl}${endpoint}`
     const method = options.method || "GET"
 
@@ -481,13 +488,23 @@ export const apiClient = {
 
       if (!response.ok) {
         notifyUnauthorized(response.status, !anonymous)
-        throw new ApiError(response.status, parseErrorMessage(data, response.statusText))
+        const errorCode =
+          typeof data?.error_code === "string"
+            ? data.error_code
+            : typeof data?.message?.error_code === "string"
+              ? data.message.error_code
+              : undefined
+        throw new ApiError(
+          response.status,
+          parseErrorMessage(data, response.statusText),
+          errorCode
+        )
       }
 
       return data as T
     } catch (err) {
       const timeMs = Math.round(performance.now() - start)
-      apiLogger.error(url, err, timeMs)
+      if (!quiet) apiLogger.error(url, err, timeMs)
       throw err
     }
   },

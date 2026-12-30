@@ -51,8 +51,8 @@
 
 .ap-side {
   position: sticky;
-  top: 16px;
-  max-height: calc(100vh - 32px);
+  top: calc(var(--site-header-h, 0px) + 16px);
+  max-height: calc(100vh - var(--site-header-h, 0px) - 32px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -154,44 +154,70 @@
   padding: 0 8px 12px;
 }
 
-.ap-cat {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  border: 0;
-  background: none;
-  padding: 6px 8px;
-  border-radius: 10px;
-  cursor: pointer;
-  text-align: left;
-  color: var(--ap-text);
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 1.25;
+.ap-cat-path {
+  margin: 0 10px 8px;
+  font-size: 13px;
+  color: var(--ap-muted);
 }
 
-.ap-cat:hover {
+.ap-cat-group {
+  margin: 0;
+}
+
+.ap-cat-row {
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+  margin: 2px 0;
+}
+
+.ap-cat-row:hover {
   background: var(--ap-field);
 }
 
-.ap-cat.on {
+.ap-cat-row.on {
   background: var(--brand-soft);
   color: var(--brand);
   font-weight: 600;
 }
 
+.ap-cat {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 4px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: left;
+  color: inherit;
+  font-size: 13.5px;
+  font-weight: inherit;
+  line-height: 1.25;
+}
+
 .ap-ci {
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  background: var(--ap-field);
-  border: 1px solid var(--ap-line);
-  display: grid;
-  place-items: center;
+  background: var(--brand-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   overflow: hidden;
   color: var(--brand);
+  font-weight: 600;
+}
+
+.ap-ci.sm {
+  width: 30px;
+  height: 30px;
+  font-size: 13px;
 }
 
 .ap-ci svg {
@@ -206,12 +232,65 @@
   display: block;
 }
 
-.ap-cat.on .ap-ci {
-  border-color: var(--brand);
+.ap-cat-arrow {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--ap-muted);
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.ap-cat-arrow svg {
+  transition: transform 0.2s;
+}
+
+.ap-cat-arrow[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.ap-kids {
+  margin-left: 29px;
+}
+
+.ap-cat-kid {
+  position: relative;
+  padding-left: 18px;
+}
+
+.ap-cat-kid::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -4px;
+  height: 28px;
+  width: 14px;
+  border-left: 2px solid var(--brand-line);
+  border-bottom: 2px solid var(--brand-line);
+  border-bottom-left-radius: 10px;
+}
+
+.ap-cat-kid:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: -4px;
+  border-left: 2px solid var(--brand-line);
 }
 
 .ap-nm {
   min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ap-cat-arrow svg {
+    transition: none;
+  }
 }
 
 .ap-seemore {
@@ -348,6 +427,7 @@
   gap: 16px;
   flex-wrap: wrap;
   margin-bottom: 16px;
+  scroll-margin-top: calc(var(--site-header-h, 0px) + 12px);
 }
 
 .ap-ttl {
@@ -525,8 +605,29 @@
   display: block;
 }
 
+.ap-img img[src="/no-image.svg"],
+.ap-img img[src$="/no-image.svg"] {
+  width: 100px !important;
+  height: 88px !important;
+  max-width: 100px !important;
+  max-height: 88px !important;
+}
+
 .dark .ap-img {
-  background: #0f1520;
+  background: #111111;
+}
+
+.dark .ap-spop {
+  background: #111111;
+  color: #f5f5f5;
+}
+
+.dark .ap-spop b {
+  color: #a3a3a3;
+}
+
+.dark .ap-smore {
+  background: #111111;
 }
 
 .ap-schb {
@@ -777,8 +878,16 @@
 }
 
 .ap-add:disabled {
-  opacity: 0.45;
+  border-color: #c5c9d0;
+  background: var(--ap-panel);
+  color: #9aa1ab;
+  opacity: 1;
   cursor: not-allowed;
+}
+
+.dark .ap-add:disabled {
+  border-color: #4b5563;
+  color: #9ca3af;
 }
 
 .ap-step {
@@ -859,6 +968,24 @@
   padding: 26px 0 6px;
   color: var(--ap-muted);
   font-size: 13px;
+}
+
+.ap-load-more {
+  min-width: 148px;
+  height: 42px;
+  padding: 0 22px;
+  border: 1.5px solid var(--brand);
+  border-radius: 8px;
+  background: var(--ap-panel);
+  color: var(--brand);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ap-load-more:hover {
+  background: var(--brand);
+  color: #fff;
 }
 
 .ap-spin {

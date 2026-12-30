@@ -17,8 +17,9 @@ import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
 import { toPlainText } from "@/lib/utils/html"
-import { getDisplayImageUrl } from "@/lib/utils/image-url"
+import { getThumbnailImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { getPriceDisplay, type PriceDisplay } from "@/lib/utils/pricing"
+import { WishlistButton } from "@/components/wishlist/wishlist-button"
 export type ItemRelCardProps = {
   id: string
   name: string
@@ -78,7 +79,7 @@ export const ItemRelCard = ({
   const quantity = cartLine?.qty ?? 0
   const hasBoughtBeforeChip = boughtBeforeLabel !== undefined
 
-  const imageSrc = getDisplayImageUrl(image, getApiBaseUrl()) || "/placeholder.svg"
+  const imageSrc = getThumbnailImageUrl(image, getApiBaseUrl()) || NO_IMAGE_SRC
 
   const runMutation = async (mutation: () => Promise<void>, errorMessage: string) => {
     setIsMutating(true)
@@ -129,6 +130,7 @@ export const ItemRelCard = ({
     <article className="rcard">
       <div className="rimg">
         {badge ? <span className="rbadge">{badge}</span> : null}
+        {!excludeAdd ? <WishlistButton itemCode={id} itemName={displayName} /> : null}
         <Link href={`/products/${id}`} tabIndex={-1} aria-hidden="true" className="block h-full w-full">
           <Image
             src={imageSrc}

@@ -27,7 +27,7 @@ const RESEND_COOLDOWN_SECONDS = 30
 
 export default function LoginMobileOtpPage() {
   const router = useRouter()
-  const { login } = useAuth()
+  const { login, isAuthenticated, isLoading: authLoading } = useAuth()
   const brand = useBrandOptional()
   const isStoreAuth = Boolean(brand?.features.loginHighlights)
   const [mobile, setMobile] = useState("")
@@ -41,6 +41,12 @@ export default function LoginMobileOtpPage() {
   const [resendCooldown, setResendCooldown] = useState(RESEND_COOLDOWN_SECONDS)
 
   useEffect(() => {
+    if (authLoading || !isAuthenticated) return
+    router.replace("/")
+  }, [authLoading, isAuthenticated, router])
+
+  useEffect(() => {
+    if (authLoading || isAuthenticated) return
     const storedMobile = sessionStorage.getItem(LOGIN_MOBILE_KEY)
     const storedCompany = sessionStorage.getItem(LOGIN_COMPANY_KEY)
     if (!storedMobile || !storedCompany) {
@@ -55,7 +61,7 @@ export default function LoginMobileOtpPage() {
       return
     }
     setReady(true)
-  }, [router])
+  }, [authLoading, isAuthenticated, router])
 
   useEffect(() => {
     if (resendCooldown <= 0) return
@@ -96,14 +102,13 @@ export default function LoginMobileOtpPage() {
       login(user)
       sessionStorage.removeItem(LOGIN_MOBILE_KEY)
       sessionStorage.removeItem(LOGIN_COMPANY_KEY)
-      router.push("/")
+      router.replace("/")
     } catch (err) {
       if (err instanceof ApiError && err.message) {
         setOtpError(err.message)
       } else {
         setOtpError("Incorrect code. Check it and try again.")
       }
-    } finally {
       setIsLoading(false)
     }
   }

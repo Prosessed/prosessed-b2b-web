@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useMemo } from "react"
 import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { Minus, Plus, Trash2, ShoppingCart, Loader2, ChevronDown } from "lucide-react"
@@ -13,7 +14,7 @@ import { useAuth } from "@/lib/auth/context"
 import { getApiBaseUrl } from "@/lib/api/client"
 import { formatPrice } from "@/lib/utils/currency"
 import { toPlainText } from "@/lib/utils/html"
-import { getDisplayImageUrl, getFirstImageUrl } from "@/lib/utils/image-url"
+import { getFirstImageUrl, getThumbnailImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { motion, AnimatePresence } from "framer-motion"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet"
 
@@ -190,10 +191,12 @@ export function CartDrawer() {
           </div>
         </SheetHeader>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div data-lenis-prevent className="flex-1 overflow-y-auto px-6 py-4">
           {isLoading ? (
-            <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <div className="flex flex-col gap-4 py-4" aria-busy="true" aria-live="polite">
+              <Skeleton className="h-20 w-full" aria-label="Loading cart" />
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-20 w-full" />
             </div>
           ) : cartItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -273,7 +276,7 @@ export function CartDrawer() {
                         >
                           <div className="relative w-20 h-20 shrink-0 rounded-lg overflow-hidden bg-muted/40">
                             <Image
-                              src={getDisplayImageUrl(getFirstImageUrl(item.image), getApiBaseUrl()) || "/placeholder.svg"}
+                              src={getThumbnailImageUrl(getFirstImageUrl(item.image), getApiBaseUrl()) || NO_IMAGE_SRC}
                               alt={toPlainText(item.item_name) || "Product"}
                               fill
                               className="object-contain p-2"

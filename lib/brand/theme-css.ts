@@ -23,12 +23,12 @@ const DEFAULT_COLORS: ResolvedColors = {
 
 const DEFAULT_DARK: ResolvedColors = {
   primary: "oklch(0.58 0.2 145)",
-  primaryForeground: "oklch(0.12 0 0)",
-  background: "oklch(0.12 0 0)",
-  surface: "oklch(0.16 0 0)",
-  text: "oklch(0.985 0 0)",
-  mutedText: "oklch(0.708 0 0)",
-  border: "oklch(0.22 0 0)",
+  primaryForeground: "#041208",
+  background: "#000000",
+  surface: "#0a0a0a",
+  text: "#f5f5f5",
+  mutedText: "#a3a3a3",
+  border: "#2a2a2a",
   success: "oklch(0.6 0.15 145)",
   warning: "oklch(0.8 0.15 85)",
   danger: "oklch(0.65 0.22 25)",
@@ -70,7 +70,8 @@ const blockForSelector = (
   selector: string,
   colors: ResolvedColors,
   radius: string,
-  fontStack: string
+  fontStack: string,
+  mixBase: string
 ) => {
   // Subtle neutral fill derived from surface + text so muted areas stay visible on white themes.
   const subtleFill = `color-mix(in oklab, ${colors.surface} 95%, ${colors.text})`
@@ -105,10 +106,11 @@ ${selector} {
   --sidebar-accent-foreground: ${colors.text};
   --sidebar-border: ${colors.border};
   --sidebar-ring: ${colors.primary};
+  --chrome: ${colors.background};
   --brand: ${colors.primary};
   --brand-hover: color-mix(in srgb, ${colors.primary} 82%, #000);
-  --brand-soft: color-mix(in srgb, ${colors.primary} 10%, #fff);
-  --brand-line: color-mix(in srgb, ${colors.primary} 32%, #fff);
+  --brand-soft: color-mix(in srgb, ${colors.primary} 10%, ${mixBase});
+  --brand-line: color-mix(in srgb, ${colors.primary} 32%, ${mixBase});
   --brand-primary: ${colors.primary};
   --brand-primary-foreground: ${colors.primaryForeground};
   --brand-secondary: ${colors.secondary};
@@ -137,8 +139,10 @@ export const buildTenantThemeCss = (branding: TenantBranding): string => {
   const fontStack = resolveFontStack(branding.fontFamily)
 
   return [
-    blockForSelector(":root", light, radius, fontStack),
-    blockForSelector(".dark", dark, radius, fontStack),
+    blockForSelector(":root", light, radius, fontStack, "#fff"),
+    blockForSelector(".dark", dark, radius, fontStack, dark.background),
     "body { font-family: var(--font-sans); }",
+    // White-label tenants (own logo) colour the sign-in button with their primary.
+    ...(branding.logoUrl ? [":root, .dark { --login-accent: var(--primary); }"] : []),
   ].join("\n")
 }

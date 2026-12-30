@@ -1,4 +1,4 @@
-import { getDisplayImageUrl, getFirstImageUrl } from "@/lib/utils/image-url"
+import { getDisplayImageUrl, getFirstImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { getApiBaseUrl } from "@/lib/api/client"
 
 type ProductImageSource = {
@@ -57,5 +57,5 @@ export const resolveProductImageUrls = (
     if (display?.trim()) urls.push(display)
   }
 
-  return urls.length > 0 ? urls : ["/placeholder.svg"]
+  return urls.length > 0 ? urls : [NO_IMAGE_SRC]
 }

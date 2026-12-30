@@ -12,17 +12,22 @@ import { Textarea } from "@/components/ui/textarea"
 import { getApiBaseUrl } from "@/lib/api/client"
 import {
   createSalesOrderReturn,
+  fetchOrderDetailsOnce,
   useAllInvoices,
   useItems,
   useReturnRequests,
   useSearch,
   type ReturnRequest,
 } from "@/lib/api/hooks"
+import { useDebounce } from "@/hooks/use-debounce"
 import { useAuth } from "@/lib/auth/context"
+import { clampQuantity, getReturnDateError } from "@/lib/orders/quantity"
+import { buildReturnPrefill } from "@/lib/orders/return-prefill"
+import { SEARCH_MIN_CHARS } from "@/lib/search/constants"
 import { formatDate } from "@/lib/utils/currency"
 import { toLocalISODate } from "@/lib/utils/date"
 import { toPlainText } from "@/lib/utils/html"
-import { getDisplayImageUrl, getFirstImageUrl } from "@/lib/utils/image-url"
+import { getFirstImageUrl, getThumbnailImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { getPriceDisplay } from "@/lib/utils/pricing"
 import {
   AlertCircle,
@@ -39,7 +44,8 @@ import {
 } from "lucide-react"
 import Image from "next/image"
 import Link from "next/link"
-import { useEffect, useMemo, useState } from "react"
+import { useRouter } from "next/navigation"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 type ProductUomOption = {
   uom: string
@@ -52,7 +58,13 @@ type SelectedProduct = {
   quantity: number
   uom: string
   availableUoms: ProductUomOption[]
+  /** Set when the line came from an order: the most that can be returned in that unit. */
+  orderedQty?: number
+  orderedUom?: string
 }
+
+const maxReturnQty = (product: SelectedProduct) =>
+  product.uom === product.orderedUom ? product.orderedQty : undefined
 
 const getTodayIsoDate = (): string => toLocalISODate()
 
@@ -107,6 +119,7 @@ function getRequestItems(request: ReturnRequest) {
 
 export default function ReturnRequestsPage() {
   const { user, isAuthenticated } = useAuth()
+  const router = useRouter()
   const [page, setPage] = useState(1)
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [activeRequestKey, setActiveRequestKey] = useState<string | null>(null)
@@ -145,7 +158,8 @@ export default function ReturnRequestsPage() {
     page: 1,
     page_size: 12,
   })
-  const { data: searchData, isLoading: isSearchingItems } = useSearch(itemSearchTerm, 1, 12)
+  const debouncedItemSearch = useDebounce(itemSearchTerm, 400)
+  const { data: searchData, isLoading: isSearchingItems } = useSearch(debouncedItemSearch, 1, 12)
 
   const returnRequests = useMemo(
     () => data?.return_requests ?? [],
@@ -169,7 +183,7 @@ export default function ReturnRequestsPage() {
   )
 
   const itemResults = useMemo(() => {
-    if (itemSearchTerm.trim().length >= 2) {
+    if (itemSearchTerm.trim().length >= SEARCH_MIN_CHARS) {
       return Array.isArray(searchData?.items) ? searchData.items : []
     }
     const items = defaultItemsData?.message?.items ?? defaultItemsData?.items ?? []
@@ -184,6 +198,44 @@ export default function ReturnRequestsPage() {
   }, [activeRequestKey, returnRequests])
 
   const customerIdForCreate = String(user?.customerId ?? "").trim()
+
+  // "Return items" on an order links here with ?order=<id>.
+  const prefilledOrder = useRef(false)
+  useEffect(() => {
+    if (!user || prefilledOrder.current) return
+    const orderNo = new URLSearchParams(window.location.search).get("order")?.trim()
+    if (!orderNo) return
+    prefilledOrder.current = true
+    router.replace("/return-requests", { scroll: false })
+    setSubmitSuccess(null)
+    setSubmitError("")
+    setIsCreateOpen(true)
+
+    void (async () => {
+      const failed = `Could not load order ${orderNo}. Add the products below.`
+      try {
+        const prefill = buildReturnPrefill(await fetchOrderDetailsOnce(orderNo))
+        if (!prefill.lines.length) {
+          setSubmitError(failed)
+          return
+        }
+        setSelectedInvoiceNo(prefill.invoiceNo)
+        setSelectedProducts(
+          prefill.lines.map((line) => ({
+            item_code: line.item_code,
+            item_name: line.item_name,
+            quantity: line.quantity,
+            uom: line.uom,
+            availableUoms: [{ uom: line.uom }],
+            orderedQty: line.orderedQty,
+            orderedUom: line.uom,
+          }))
+        )
+      } catch {
+        setSubmitError(failed)
+      }
+    })()
+  }, [user, router])
 
   useEffect(() => {
     const urls = photos.map((photo) => URL.createObjectURL(photo))
@@ -204,7 +256,9 @@ export default function ReturnRequestsPage() {
       const existing = current.find((product) => product.item_code === itemCode)
       if (existing) {
         return current.map((product) =>
-          product.item_code === itemCode ? { ...product, quantity: product.quantity + 1 } : product
+          product.item_code === itemCode
+            ? { ...product, quantity: clampQuantity(product.quantity + 1, maxReturnQty(product)) }
+            : product
         )
       }
 
@@ -237,13 +291,15 @@ export default function ReturnRequestsPage() {
 
   const handleQuantityChange = (itemCode: string, raw: string) => {
     if (raw !== "" && !/^\d*$/.test(raw)) return
-    setQuantityDraftByCode((prev) => ({ ...prev, [itemCode]: raw }))
-    if (raw !== "") {
-      const n = parseInt(raw, 10)
-      if (!Number.isNaN(n) && n >= 1) {
-        updateProduct(itemCode, { quantity: n })
-      }
-    }
+    const line = selectedProducts.find((product) => product.item_code === itemCode)
+    const n = parseInt(raw, 10)
+    const usable = !Number.isNaN(n) && n >= 1
+    const clamped = usable ? clampQuantity(n, line && maxReturnQty(line)) : null
+    setQuantityDraftByCode((prev) => ({
+      ...prev,
+      [itemCode]: clamped === null ? raw : String(clamped),
+    }))
+    if (clamped !== null) updateProduct(itemCode, { quantity: clamped })
   }
 
   const handleQuantityBlur = (itemCode: string, raw: string) => {
@@ -254,7 +310,7 @@ export default function ReturnRequestsPage() {
         let nextQty = fallback
         if (raw !== "") {
           const n = parseInt(raw, 10)
-          nextQty = Math.max(1, Number.isNaN(n) ? fallback : n)
+          nextQty = clampQuantity(Number.isNaN(n) ? fallback : n, maxReturnQty(product))
         } else {
           nextQty = Math.max(1, fallback)
         }
@@ -268,10 +324,8 @@ export default function ReturnRequestsPage() {
   }
 
   const resolveProductQuantity = (product: SelectedProduct) => {
-    const draft = quantityDraftByCode[product.item_code]
-    if (draft === undefined || draft === "") return Math.max(1, product.quantity)
-    const n = parseInt(draft, 10)
-    return Math.max(1, Number.isNaN(n) ? product.quantity : n)
+    const n = parseInt(quantityDraftByCode[product.item_code] ?? "", 10)
+    return clampQuantity(Number.isNaN(n) ? product.quantity : n, maxReturnQty(product))
   }
 
   const removePhoto = (indexToRemove: number) => {
@@ -318,6 +372,11 @@ export default function ReturnRequestsPage() {
     }
     if (selectedProducts.length === 0) {
       setSubmitError("Please add products from the product browser.")
+      return
+    }
+    const dateError = getReturnDateError(dateOfRequest, getTodayIsoDate())
+    if (dateError) {
+      setSubmitError(dateError)
       return
     }
 
@@ -530,7 +589,7 @@ export default function ReturnRequestsPage() {
                   </div>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+                <div data-lenis-prevent className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
                   {(isSearchingItems || isLoadingDefaultItems) && itemResults.length === 0 ? (
                     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                       {[1, 2, 3, 4, 5, 6].map((i) => (
@@ -548,12 +607,12 @@ export default function ReturnRequestsPage() {
                     <Card className="p-12 text-center">
                       <Package className="h-14 w-14 mx-auto text-muted-foreground opacity-40 mb-4" />
                       <h3 className="text-lg font-semibold">No matching products</h3>
-                      <p className="text-sm text-muted-foreground mt-2">Try another keyword. Search starts after 2 characters.</p>
+                      <p className="text-sm text-muted-foreground mt-2">Try another keyword. Search starts after 3 characters.</p>
                     </Card>
                   ) : (
                     <div className="grid gap-4 pb-10 sm:grid-cols-2 xl:grid-cols-3">
                       {itemResults.map((item: any) => {
-                        const imageUrl = getDisplayImageUrl(getFirstImageUrl(item.image), getApiBaseUrl()) || "/placeholder.svg"
+                        const imageUrl = getThumbnailImageUrl(getFirstImageUrl(item.image), getApiBaseUrl()) || NO_IMAGE_SRC
                         const isSelected = selectedProducts.some((product) => product.item_code === item.item_code)
                         const display = getPriceDisplay({
                           basePrice: Number(item.price_list_rate ?? item.rate ?? 0),
@@ -643,7 +702,7 @@ export default function ReturnRequestsPage() {
                 </div>
               </div>
 
-              <div className="min-h-0 overflow-y-auto bg-background px-6 py-6">
+              <div data-lenis-prevent className="min-h-0 overflow-y-auto bg-background px-6 py-6">
                 <form className="space-y-6 pb-8" onSubmit={handleSubmit}>
                   <div className="space-y-3">
                     <div>
@@ -686,7 +745,7 @@ export default function ReturnRequestsPage() {
                               autoFocus
                             />
                           </div>
-                          <div className="max-h-72 overflow-y-auto">
+                          <div data-lenis-prevent className="max-h-72 overflow-y-auto">
                             {invoices.length === 0 ? (
                               <div className="px-3 py-2 text-sm text-muted-foreground">No invoices found</div>
                             ) : (
@@ -785,6 +844,7 @@ export default function ReturnRequestsPage() {
                     <DateInput
                       id="return-date"
                       value={dateOfRequest}
+                      max={getTodayIsoDate()}
                       onChange={(event) => setDateOfRequest(event.target.value)}
                       aria-label="Date of request"
                     />
@@ -861,7 +921,7 @@ export default function ReturnRequestsPage() {
         <SheetContent side="right" className="w-full px-0 sm:max-w-xl">
           {activeRequest && (
             <div className="flex h-full min-h-0 flex-col">
-              <div className="flex-1 overflow-y-auto px-6 py-8">
+              <div data-lenis-prevent className="flex-1 overflow-y-auto px-6 py-8">
                 <div className="space-y-6">
                   <div className="rounded-2xl border border-border/60 bg-muted/20 p-5">
                     <h2 className="text-2xl font-semibold">{activeRequest.customer_name || activeRequest.customer_id || "Customer"}</h2>

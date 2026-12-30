@@ -34,7 +34,7 @@ export const adaptSalesOrderListRow = (raw: Record<string, unknown>): MyOrder =>
   const placedDate = toDateOnly(raw.transaction_date ?? raw.order_date)
   const expectedOrDeliveredDate = toDateOnly(raw.delivery_date) || null
   const workflow = (raw.workflow_state ?? raw.workflow_status ?? null) as string | null
-  const status = mapWorkflowToMyOrderStatus(workflow)
+  const status = mapWorkflowToMyOrderStatus(workflow) || "Reviewing"
   const total = toNumber(raw.grand_total)
   const shipToName = String(raw.customer_name ?? raw.ship_to ?? "").trim() || "—"
   // TODO(api): confirm list payload field for line count (item_count / total_qty / etc.)
@@ -76,7 +76,7 @@ const adaptLineItem = (row: Record<string, unknown>): MyOrderItem => {
     }
   }
 
-  return { itemCode, name, imageUrl, qty, uom, rate }
+  return { itemCode, name, imageUrl, qty, uom, rate, isFree: Boolean(Number(row.is_free_item)) }
 }
 
 export const adaptOrderDetailsIntoMyOrder = (base: MyOrder, detail: unknown): MyOrder => {
