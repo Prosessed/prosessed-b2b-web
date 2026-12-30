@@ -3,6 +3,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react"
 import { useParams, useRouter } from "next/navigation"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { Minus, Plus, ArrowLeft, Loader2, AlertCircle, ChevronLeft, ChevronRight } from "lucide-react"
@@ -14,6 +15,7 @@ import { formatPrice } from "@/lib/utils/currency"
 import { toPlainText } from "@/lib/utils/html"
 import { parseTags } from "@/lib/utils/tags"
 import { TagBadge } from "@/components/tag-badge"
+import { WishlistButton } from "@/components/wishlist/wishlist-button"
 import {
   getPriceDisplay,
   getQuantityPricingRow,
@@ -25,6 +27,7 @@ import {
   type QuantityPricing,
 } from "@/lib/utils/pricing"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
+import { MAX_LINE_QTY, resolveLineRate } from "@/lib/cart/rules"
 import type { CartItemResponse } from "@/lib/api/cart"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
@@ -34,15 +37,13 @@ import { ItemRelatedSections } from "@/components/item-detail/item-related-secti
 import { resolveProductImageUrls } from "@/lib/item-detail/images"
 import { resolveLastOrder } from "@/lib/item-detail/last-order"
 import { parseItemAboutBullets, resolveItemDescriptionRaw } from "@/lib/item-detail/about"
+import { buildProductDetailRows } from "@/lib/item-detail/product-details"
 import {
   findMostBoughtRow,
   lastOrderFromPurchaseRow,
 } from "@/lib/item-detail/purchase-history"
 import { extractItems } from "@/lib/item-detail/related-items"
 import {
-  applyGstToAmount,
-  resolveGstRate,
-  type GstMode,
 } from "@/lib/item-detail/gst"
 import {
   evaluateDealProgress,
@@ -59,10 +60,14 @@ export default function ProductDetailPage() {
   const [selectedUom, setSelectedUom] = useState<string | null>(null)
   const [quantity, setQuantity] = useState(1)
   const [note, setNote] = useState("")
-  const [gstMode, setGstMode] = useState<GstMode>("ex")
   const [isSyncing, setIsSyncing] = useState(false)
   const skipCartSyncRef = useRef(false)
   const syncInFlightRef = useRef(false)
+  /** The newest change made while a sync was running; applied when it finishes. */
+  const queuedRef = useRef<{ qty: number; uom?: string | null } | null>(null)
+  const applyRef = useRef<
+    ((qty: number, options?: { uomOverride?: string | null }) => Promise<void>) | null
+  >(null)
   const cartItemsRef = useRef<CartItemResponse[] | undefined>(undefined)
   const unitsRailRef = useRef<HTMLDivElement>(null)
   const dealsRailRef = useRef<HTMLDivElement>(null)
@@ -116,7 +121,6 @@ export default function ProductDetailPage() {
     setSelectedUom(null)
     setQuantity(1)
     setNote("")
-    setGstMode("ex")
     skipCartSyncRef.current = false
   }, [itemCode])
 
@@ -179,38 +183,23 @@ export default function ProductDetailPage() {
     [quantityPricing, effectiveUom, quantity]
   )
 
-  const fallbackRate = useMemo(() => {
-    if (quantityPricingEnabled) {
-      if (currentUom?.price_list_rate != null) {
-        const uomRate = Number(currentUom.price_list_rate)
-        if (Number.isFinite(uomRate) && uomRate > 0) return uomRate
-      }
-      return 0
-    }
-    if (currentUom?.price_list_rate != null) {
-      const uomRate = Number(currentUom.price_list_rate)
-      if (Number.isFinite(uomRate) && uomRate > 0) return uomRate
-    }
-    if (product?.price_list_rate != null) {
-      const listRate = Number(product.price_list_rate)
-      if (Number.isFinite(listRate) && listRate > 0) return listRate
-    }
-    return 0
-  }, [currentUom, product, quantityPricingEnabled])
+  const fallbackRate = useMemo(
+    () => (product ? resolveLineRate(product, effectiveUom, quantity) : 0),
+    [product, effectiveUom, quantity]
+  )
 
   const sellPriceEx = quantityPrice?.sellPrice ?? fallbackRate
   const baseRateEx = quantityPrice?.baseRate ?? fallbackRate
   const showStrikethrough = quantityPrice?.showStrikethrough ?? false
-  const gstRate = resolveGstRate(product as Record<string, unknown> | undefined)
-  const gstFactor = gstMode === "inc" && gstRate > 0 ? 1 + gstRate : 1
-  const sellPrice = applyGstToAmount(sellPriceEx, gstRate, gstMode)
-  const baseRate = applyGstToAmount(baseRateEx, gstRate, gstMode)
+  // Prices are shown as in the price list. GST is worked out in the cart.
+  const sellPrice = sellPriceEx
+  const baseRate = baseRateEx
   const chargedUnitRateEx =
     cartItem && Number(cartItem.rate) > 0 ? Number(cartItem.rate) : sellPriceEx
   const previewTotalEx = sellPriceEx * quantity
-  const previewTotal = applyGstToAmount(previewTotalEx, gstRate, gstMode)
+  const previewTotal = previewTotalEx
   const chargedTotalEx = chargedUnitRateEx * (cartItem?.qty ?? quantity)
-  const chargedTotal = applyGstToAmount(chargedTotalEx, gstRate, gstMode)
+  const chargedTotal = chargedTotalEx
   const cartValueEx = (cart?.items || []).reduce(
     (sum, line) => sum + Number(line.rate || 0) * Number(line.qty || 0),
     0
@@ -259,6 +248,10 @@ export default function ProductDetailPage() {
       name
     )
   }, [product])
+  const productDetailRows = useMemo(
+    () => buildProductDetailRows(product as Record<string, unknown> | undefined, effectiveUom),
+    [product, effectiveUom]
+  )
   const imageUrls = useMemo(
     () => resolveProductImageUrls(product as Record<string, unknown> | null | undefined),
     [product]
@@ -279,9 +272,13 @@ export default function ProductDetailPage() {
       targetQty: number,
       options?: { uomOverride?: string | null }
     ) => {
-      if (!user || !product || syncInFlightRef.current) return
+      if (!user || !product) return
+      if (syncInFlightRef.current) {
+        queuedRef.current = { qty: targetQty, uom: options?.uomOverride ?? effectiveUom }
+        return
+      }
 
-      const qty = Math.max(0, Math.floor(targetQty))
+      const qty = Math.min(MAX_LINE_QTY, Math.max(0, Math.floor(targetQty)))
       const uom =
         options?.uomOverride ||
         effectiveUom ||
@@ -290,15 +287,13 @@ export default function ProductDetailPage() {
         product.stock_uom
       const notePayload = note.trim() ? { custom_quotation_item_details: note.trim() } : {}
 
-      const previewRate =
-        resolveQuantityPrice({
-          quantityPricing: product.quantity_pricing,
-          selectedUom: uom,
-          qty: Math.max(1, qty),
-        })?.sellPrice ?? fallbackRate
+      // Price the unit being applied, which may not be the one rendered.
+      const previewRate = resolveLineRate(product, uom, qty)
 
-      if (!Number.isFinite(previewRate) || previewRate <= 0) {
-        console.error(`Cannot sync item ${product.item_code}: Invalid preview rate (${previewRate})`)
+      if (qty > 0 && previewRate <= 0) {
+        toast.error("Price unavailable for this unit.")
+        const current = resolveCartLine()
+        if (current?.uom) setSelectedUom(current.uom)
         return
       }
 
@@ -324,9 +319,12 @@ export default function ProductDetailPage() {
             setQuantity(1)
             return
           }
+          // A rate is sent only for a new unit or tiered pricing; otherwise the server prices it.
+          const reprice = line.uom !== uom || isQuantityPricingEnabled(product.quantity_pricing)
           await updateItem(line.name, {
             qty,
             uom,
+            ...(reprice ? { rate: previewRate } : {}),
             ...notePayload,
           })
           setQuantity(qty)
@@ -353,18 +351,22 @@ export default function ProductDetailPage() {
         console.error("Failed to sync cart:", err)
         toast.error(err instanceof Error ? err.message : "Could not update cart.")
       } finally {
-        skipCartSyncRef.current = false
         syncInFlightRef.current = false
+        skipCartSyncRef.current = false
         setIsSyncing(false)
+        const queued = queuedRef.current
+        queuedRef.current = null
+        // Let the cart re-render first so the next change sees the saved line.
+        if (queued) {
+          setTimeout(() => void applyRef.current?.(queued.qty, { uomOverride: queued.uom }), 0)
+        }
       }
     },
     [
       user,
       product,
-      fallbackRate,
       effectiveUom,
       note,
-      cart?.items?.length,
       resolvedWarehouse,
       resolveCartLine,
       addItem,
@@ -374,8 +376,10 @@ export default function ProductDetailPage() {
     ]
   )
 
+  applyRef.current = applyQuantityToCart
+
   const handleIncrement = () => {
-    const next = quantity + 1
+    const next = Math.min(MAX_LINE_QTY, quantity + 1)
     setQuantity(next)
     if (resolveCartLine() || cartItem) {
       void applyQuantityToCart(next)
@@ -396,7 +400,7 @@ export default function ProductDetailPage() {
   }
 
   const handleQuantityInputChange = (raw: string) => {
-    const parsed = Math.max(1, Number.parseInt(raw, 10) || 1)
+    const parsed = Math.min(MAX_LINE_QTY, Math.max(1, Number.parseInt(raw, 10) || 1))
     setQuantity(parsed)
   }
 
@@ -428,9 +432,16 @@ export default function ProductDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="container mx-auto px-4 py-8">
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      <div className="container mx-auto px-4 py-8" aria-busy="true" aria-live="polite">
+        <div className="grid gap-8 lg:grid-cols-2">
+          <Skeleton className="aspect-square w-full" aria-label="Loading product" />
+          <div className="flex flex-col gap-4">
+            <Skeleton className="h-8 w-3/4" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-12 w-40" />
+            <Skeleton className="h-32 w-full" />
+          </div>
         </div>
       </div>
     )
@@ -485,31 +496,6 @@ export default function ProductDetailPage() {
           : "Add to cart"
   const stepperDisabled = isSyncing
 
-  const renderGstToggle = () => {
-    if (gstRate <= 0) return null
-    return (
-      <div className="gstsw flex items-center gap-0 mt-2.5 text-[12.5px] text-muted-foreground">
-        <span className="mr-2">Show prices</span>
-        {(["ex", "inc"] as GstMode[]).map((mode) => (
-          <button
-            key={mode}
-            type="button"
-            data-g={mode}
-            className={cn(
-              "h-[30px] px-3 border border-[color:var(--marketplace-line)] bg-[color:var(--marketplace-panel)] text-[color:var(--marketplace-muted)] font-semibold text-[12.5px] focus-brand",
-              mode === "ex" ? "rounded-l-lg" : "rounded-r-lg border-l-0",
-              gstMode === mode && "on bg-[color:var(--brand)] border-[color:var(--brand)] text-white"
-            )}
-            onClick={() => setGstMode(mode)}
-            aria-pressed={gstMode === mode}
-          >
-            {mode === "ex" ? "Ex GST" : "Inc GST"}
-          </button>
-        ))}
-      </div>
-    )
-  }
-
   const renderPriceBlock = () => {
     if (quantityPricingEnabled && quantityPrice && sellPriceEx > 0) {
       return (
@@ -547,7 +533,6 @@ export default function ProductDetailPage() {
               Showing base rate — qty is below the lowest pricing tier.
             </p>
           )}
-          {renderGstToggle()}
         </div>
       )
     }
@@ -561,7 +546,6 @@ export default function ProductDetailPage() {
               ? `Showing ${formatPrice(sellPrice, user?.defaultCurrency)}.`
               : "Price unavailable for this unit."}
           </p>
-          {renderGstToggle()}
         </div>
       )
     }
@@ -589,7 +573,6 @@ export default function ProductDetailPage() {
             </span>
             {perUnit ? <span className="text-muted-foreground text-sm">per {perUnit}</span> : null}
           </div>
-          {renderGstToggle()}
         </div>
       )
     }
@@ -598,13 +581,10 @@ export default function ProductDetailPage() {
       <div className="space-y-1">
         <div className="flex items-baseline gap-2 flex-wrap min-w-0">
           <span className="d1-amt">
-            {gstMode === "inc" && gstRate > 0
-              ? formatPrice(sellPrice, user?.defaultCurrency)
-              : display.label}
+            {display.label}
           </span>
           {perUnit ? <span className="text-muted-foreground text-sm">per {perUnit}</span> : null}
         </div>
-        {renderGstToggle()}
       </div>
     )
   }
@@ -827,7 +807,6 @@ export default function ProductDetailPage() {
         selectedUom={effectiveUom}
         qty={quantity}
         currency={user?.defaultCurrency}
-        priceMultiplier={gstFactor}
       />
     )
   }
@@ -860,10 +839,12 @@ export default function ProductDetailPage() {
   }
 
   const renderAboutAndInfo = () => (
-    <>
+    <div className="mt-5 mb-5 min-w-0">
       {aboutBullets.length > 0 ? (
-        <div className="d1-about min-w-0 mt-5 mb-5">
-          <h3 className="text-sm font-semibold mb-2">About this item</h3>
+        <section className="d1-about mb-6 min-w-0">
+          <h3 className="mb-2 text-base font-bold text-[var(--marketplace-text)]">
+            Description
+          </h3>
           <ul className="list-disc pl-[18px]">
             {aboutBullets.map((line) => (
               <li key={line} className="break-words list-disc">
@@ -871,18 +852,26 @@ export default function ProductDetailPage() {
               </li>
             ))}
           </ul>
-        </div>
+        </section>
       ) : null}
 
-      {product.item_tax_template ? (
-        <div className="d1-info min-w-0">
-          <div>
-            <span>Tax template:</span>
-            <b>{product.item_tax_template}</b>
-          </div>
-        </div>
-      ) : null}
-    </>
+      <section>
+        <h3 className="mb-1 text-base font-bold text-[var(--marketplace-text)]">
+          Product details
+        </h3>
+        <dl className="m-0">
+          {productDetailRows.map((row) => (
+            <div
+              key={row.label}
+              className="grid grid-cols-[148px_1fr] items-center gap-3 border-b border-[var(--marketplace-line)] py-1.5"
+            >
+              <dt className="text-sm text-[var(--marketplace-muted)]">{row.label}</dt>
+              <dd className="m-0 text-sm text-[var(--marketplace-text)]">{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
   )
 
   const renderNoteField = () => (
@@ -1002,6 +991,13 @@ export default function ProductDetailPage() {
               ))}
             </div>
           ) : null}
+
+          <WishlistButton
+            itemCode={String(product.item_code || "")}
+            itemName={productName}
+            variant="inline"
+            className="mt-2 mb-3"
+          />
 
           <div className="d1-pr min-w-0">{renderPriceBlock()}</div>
           {renderLastOrdered()}

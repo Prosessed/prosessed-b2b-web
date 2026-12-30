@@ -4,7 +4,6 @@ import type { ReactNode } from "react"
 import Link from "next/link"
 import {
   Clock,
-  FileText,
   Lock,
   RotateCcw,
   ShoppingBag,
@@ -30,11 +29,6 @@ const FEATURES: FeatureCard[] = [
     title: "Place orders",
     body: "Shop the catalogue and reorder your regular items in seconds.",
     icon: ShoppingBag,
-  },
-  {
-    title: "Request quotes",
-    body: "Ask for a quote on bulk or new items.",
-    icon: FileText,
   },
   {
     title: "Orders & invoices",
@@ -84,8 +78,8 @@ export const StoreLoginShell = ({
           </h1>
 
           <p className="mx-auto mt-4 max-w-[40ch] text-lg leading-relaxed text-[#5B6675] dark:text-[#A3ADA7] lg:mx-0 lg:text-[19px]">
-            Shop the catalogue, request quotes, track your orders and raise
-            returns, all from one account.
+            Shop the catalogue, track your orders and raise returns, all from
+            one account.
           </p>
 
           <ul className="mt-8 grid w-full max-w-[600px] grid-cols-1 gap-3.5 text-left sm:mx-auto sm:grid-cols-2 lg:mx-0">

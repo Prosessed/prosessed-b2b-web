@@ -12,7 +12,7 @@ type ProductGalleryProps = {
 }
 
 export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) => {
-  const list = images.length > 0 ? images : ["/placeholder.svg"]
+  const list = images.length > 0 ? images : ["/no-image.svg"]
   const multi = list.length > 1
   const [index, setIndex] = useState(0)
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -157,7 +157,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
                       : undefined
                   }
                   onError={(e) => {
-                    ;(e.target as HTMLImageElement).src = "/placeholder.svg"
+                    ;(e.target as HTMLImageElement).src = "/no-image.svg"
                   }}
                 />
               </div>
@@ -170,7 +170,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
                 type="button"
                 data-gallery-arrow
                 aria-label="Previous image"
-                className="arrow prev absolute left-2.5 top-1/2 z-[5] grid size-[34px] -translate-y-1/2 place-items-center rounded-full border border-[color:var(--marketplace-line)] bg-white/94 text-[color:var(--marketplace-text)] opacity-0 transition-opacity group-hover/viewer:opacity-100 focus-visible:opacity-100 focus-brand"
+                className="arrow prev absolute left-2.5 top-1/2 z-[5] grid size-[34px] -translate-y-1/2 place-items-center rounded-full border border-[color:var(--marketplace-line)] bg-white/94 text-neutral-900 opacity-0 transition-opacity group-hover/viewer:opacity-100 focus-visible:opacity-100 focus-brand"
                 onClick={(e) => {
                   e.stopPropagation()
                   go(index - 1)
@@ -182,7 +182,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
                 type="button"
                 data-gallery-arrow
                 aria-label="Next image"
-                className="arrow next absolute right-2.5 top-1/2 z-[5] grid size-[34px] -translate-y-1/2 place-items-center rounded-full border border-[color:var(--marketplace-line)] bg-white/94 text-[color:var(--marketplace-text)] opacity-0 transition-opacity group-hover/viewer:opacity-100 focus-visible:opacity-100 focus-brand"
+                className="arrow next absolute right-2.5 top-1/2 z-[5] grid size-[34px] -translate-y-1/2 place-items-center rounded-full border border-[color:var(--marketplace-line)] bg-white/94 text-neutral-900 opacity-0 transition-opacity group-hover/viewer:opacity-100 focus-visible:opacity-100 focus-brand"
                 onClick={(e) => {
                   e.stopPropagation()
                   go(index + 1)
@@ -199,6 +199,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
           {multi ? (
             <div
               data-gallery-thumb
+              data-lenis-prevent
               className="thumbs absolute bottom-2.5 left-1/2 z-[6] flex max-w-[calc(100%-20px)] -translate-x-1/2 gap-2 overflow-auto p-1"
               onMouseEnter={() => setZooming(false)}
               onClick={(e) => e.stopPropagation()}
@@ -212,7 +213,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
                   aria-label={`Show image ${i + 1}`}
                   aria-current={i === index}
                   className={cn(
-                    "thumb h-[58px] w-[58px] shrink-0 overflow-hidden rounded-lg border bg-white p-1 focus-brand max-[600px]:h-12 max-[600px]:w-12",
+                    "thumb relative h-[58px] w-[58px] shrink-0 overflow-hidden rounded-lg border bg-white p-1 focus-brand max-[600px]:h-12 max-[600px]:w-12",
                     i === index
                       ? "border-2 border-[color:var(--brand)] shadow-[0_0_0_3px_var(--brand-soft)] opacity-100"
                       : "border-[color:var(--marketplace-line)] opacity-70 hover:opacity-100"
@@ -226,7 +227,7 @@ export const ProductGallery = ({ images, alt, className }: ProductGalleryProps) 
                     className="h-full w-full object-contain"
                     loading="lazy"
                     onError={(e) => {
-                      ;(e.target as HTMLImageElement).src = "/placeholder.svg"
+                      ;(e.target as HTMLImageElement).src = "/no-image.svg"
                     }}
                   />
                 </button>

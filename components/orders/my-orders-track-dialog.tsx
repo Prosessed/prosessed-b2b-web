@@ -6,8 +6,8 @@ import {
   statusLabelForTrack,
   trackReached,
 } from "@/features/orders/my-orders-status"
-import type { MyOrder } from "@/features/orders/my-orders-types"
-import { TRACK_STEPS } from "@/features/orders/my-orders-types"
+import type { KnownOrderStatus, MyOrder } from "@/features/orders/my-orders-types"
+import { STATUS_LIST, TRACK_STEPS } from "@/features/orders/my-orders-types"
 
 const TICK = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
@@ -116,7 +116,8 @@ export const MyOrdersTrackDialog = ({ order, open, onClose }: MyOrdersTrackDialo
 
   const stepDate = (index: number): string => {
     if (index === 0) return formatOrderDateLong(order.placedDate)
-    if (index === 3) {
+    // No expected date for statuses the portal has no steps for (e.g. Cancelled).
+    if (index === 3 && STATUS_LIST.includes(order.status as KnownOrderStatus)) {
       if (order.status === "Delivered") return formatOrderDateLong(order.expectedOrDeliveredDate)
       return `Expected ${formatOrderDateLong(order.expectedOrDeliveredDate)}`
     }

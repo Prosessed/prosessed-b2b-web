@@ -4,51 +4,15 @@ import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { ArrowRight, Check, Copy, Mail, Smartphone } from "lucide-react"
 import { StoreAuthBackdrop } from "@/components/login/store-auth-backdrop"
+import { LoginTradeBackdrop } from "@/components/login/login-trade-backdrop"
+import { useCompanyPages } from "@/lib/api/hooks"
+import { useAuth } from "@/lib/auth/context"
+import {
+  resolveContactCards,
+  type ContactCard,
+} from "@/lib/company-pages"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
-
-type ContactCard = {
-  id: string
-  title: string
-  value: string
-  hint: string
-  href: string
-  actionLabel: string
-  copyValue: string
-  icon: "mail" | "phone"
-}
-
-const CONTACT_CARDS: ContactCard[] = [
-  {
-    id: "email",
-    title: "Email us",
-    value: "care@prosessed.com",
-    hint: "Include your order or invoice number so we can help faster.",
-    href: "mailto:care@prosessed.com",
-    actionLabel: "Send email",
-    copyValue: "care@prosessed.com",
-    icon: "mail",
-  },
-  {
-    id: "au",
-    title: "Call Australia",
-    value: "+61 473 933 034",
-    hint: "For customers in Australia.",
-    href: "tel:+61473933034",
-    actionLabel: "Call now",
-    copyValue: "+61 473 933 034",
-    icon: "phone",
-  },
-  {
-    id: "in",
-    title: "Call India",
-    value: "+91 72761 06858",
-    hint: "For customers in India.",
-    href: "tel:+917276106858",
-    actionLabel: "Call now",
-    copyValue: "+91 72761 06858",
-    icon: "phone",
-  },
-]
 
 const copyText = async (text: string) => {
   try {
@@ -94,6 +58,10 @@ const openProtocolLink = (href: string) => {
   window.location.href = href
 }
 
+const openWhatsApp = (href: string) => {
+  window.open(href, "_blank", "noopener,noreferrer")
+}
+
 type ContactPageViewProps = {
   /** Store host: green glow/grid chrome + login-style page footer. */
   storeChrome?: boolean
@@ -105,6 +73,16 @@ export const ContactPageView = ({
   companyName = "Prosessed",
 }: ContactPageViewProps) => {
   const year = new Date().getFullYear()
+  const { isAuthenticated, isLoading: authLoading } = useAuth()
+  const { companyPages, isLoading: settingsLoading } = useCompanyPages()
+  const contactLoading = authLoading || (isAuthenticated && settingsLoading)
+  const contactCards = resolveContactCards(isAuthenticated, companyPages)
+  const contactGridClass =
+    contactCards.length > 2
+      ? "mt-6 grid grid-cols-1 gap-3 sm:mt-8 sm:gap-4 md:grid-cols-2 lg:grid-cols-3"
+      : contactCards.length > 1
+        ? "mt-6 grid grid-cols-1 gap-3 sm:mt-8 sm:gap-4 md:grid-cols-2"
+        : "mt-6 grid max-w-md grid-cols-1 gap-3 sm:mt-8"
   const [toast, setToast] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const toastTimerRef = useRef<number | null>(null)
@@ -159,11 +137,25 @@ export const ContactPageView = ({
           </p>
         </div>
 
-        <section
-          className="mt-6 grid grid-cols-1 gap-3 sm:mt-8 sm:gap-4 md:grid-cols-2 lg:grid-cols-3"
-          aria-label="Contact options"
-        >
-          {CONTACT_CARDS.map((card) => {
+        {contactLoading ? (
+          <div className="mt-6 grid gap-4 sm:grid-cols-2" aria-busy="true" aria-live="polite">
+            <Skeleton className="h-40 w-full" aria-label="Loading contact details" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+        ) : null}
+
+        {!contactLoading && contactCards.length === 0 ? (
+          <p className="mt-6 text-sm text-[#5B6675] dark:text-[#A3ADA7]">
+            Contact details are not available yet.
+          </p>
+        ) : null}
+
+        {!contactLoading && contactCards.length > 0 ? (
+          <section
+            className={contactGridClass}
+            aria-label="Contact options"
+          >
+          {contactCards.map((card) => {
             const Icon = card.icon === "mail" ? Mail : Smartphone
             const isCopied = copiedId === card.id
 
@@ -204,7 +196,7 @@ export const ContactPageView = ({
                   {card.hint}
                 </p>
 
-                <div className="mt-auto flex gap-2.5">
+                <div className="mt-auto flex flex-wrap gap-2.5">
                   <a
                     href={card.href}
                     className={cn(
@@ -225,6 +217,33 @@ export const ContactPageView = ({
                   >
                     {card.actionLabel}
                   </a>
+                  {card.whatsappHref ? (
+                    <a
+                      href={card.whatsappHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={cn(
+                        "relative z-10 inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-[10px] text-[15px] font-semibold no-underline",
+                        "border-[1.5px] border-[#C9DECD] bg-[#E3EFE5] text-[#075A0E]",
+                        "dark:border-[#2F4A35] dark:bg-[#1A2A1E] dark:text-[#7DDA8A]",
+                        "hover:bg-[#D5E8D9] dark:hover:bg-[#243528]",
+                        "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#075A0E] dark:focus-visible:outline-[#4ADE80]"
+                      )}
+                      onClick={(event) => {
+                        event.preventDefault()
+                        if (!card.whatsappHref) return
+                        openWhatsApp(card.whatsappHref)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" && event.key !== " ") return
+                        event.preventDefault()
+                        if (!card.whatsappHref) return
+                        openWhatsApp(card.whatsappHref)
+                      }}
+                    >
+                      WhatsApp
+                    </a>
+                  ) : null}
                   <button
                     type="button"
                     aria-label={`Copy ${card.copyValue}`}
@@ -248,7 +267,8 @@ export const ContactPageView = ({
               </article>
             )
           })}
-        </section>
+          </section>
+        ) : null}
 
         <div
           className={cn(
@@ -329,8 +349,9 @@ export const ContactPageView = ({
   }
 
   return (
-    <div className="overflow-x-clip bg-background text-foreground">
-      {content}
+    <div className="relative flex min-h-[calc(100dvh-4.75rem)] flex-col overflow-x-hidden bg-[#f7f8f3] text-foreground dark:bg-background">
+      <LoginTradeBackdrop />
+      <div className="relative z-10 flex flex-1 flex-col">{content}</div>
     </div>
   )
 }

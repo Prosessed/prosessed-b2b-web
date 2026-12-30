@@ -8,7 +8,7 @@ import {
 } from "@/features/orders/my-orders-filters"
 import { hasInvoiceStatus } from "@/features/orders/my-orders-status"
 import type { MyOrder, MyOrdersFilters, MyOrderStatus } from "@/features/orders/my-orders-types"
-import { STATUS_LABELS, STATUS_LIST, TOTAL_OPTIONS } from "@/features/orders/my-orders-types"
+import { STATUS_LIST, TOTAL_OPTIONS, statusLabel } from "@/features/orders/my-orders-types"
 import { toLocalISODate } from "@/lib/utils/date"
 
 const CHV = (
@@ -90,7 +90,7 @@ export const MyOrdersSidebar = ({
           {XI}
         </button>
       </div>
-      <div className="sbody">
+      <div className="sbody" data-lenis-prevent>
         <div className={`fg${shut.date ? " shut" : ""}`}>
           <button type="button" className="fgh" onClick={() => onToggleGroup("date")}>
             Order date
@@ -104,6 +104,7 @@ export const MyOrdersSidebar = ({
                   type="date"
                   id="mo-from"
                   value={filters.from}
+                  max={filters.to || undefined}
                   onChange={(e) => handleFrom(e.target.value)}
                 />
               </div>
@@ -113,6 +114,7 @@ export const MyOrdersSidebar = ({
                   type="date"
                   id="mo-to"
                   value={filters.to}
+                  min={filters.from || undefined}
                   onChange={(e) => handleTo(e.target.value)}
                 />
               </div>
@@ -138,7 +140,9 @@ export const MyOrdersSidebar = ({
             {CHV}
           </button>
           <div className="fgb">
-            {STATUS_LIST.map((status) => {
+            {Array.from(
+              new Set([...STATUS_LIST, ...sourceOrders.map((o) => o.status), ...filters.statuses])
+            ).map((status) => {
               const on = filters.statuses.includes(status)
               const cnt = countFor(sourceOrders, filters, "status", (o) => o.status === status)
               return (
@@ -149,7 +153,7 @@ export const MyOrdersSidebar = ({
                     checked={on}
                     onChange={(e) => toggleStatus(status, e.target.checked)}
                   />
-                  <span className="bn">{STATUS_LABELS[status]}</span>
+                  <span className="bn">{statusLabel(status)}</span>
                   <em className="bc">{cnt}</em>
                 </label>
               )

@@ -71,8 +71,8 @@ export const parseCatalogFiltersFromSearchParams = (
   const discN = Number(sp.get("disc"))
   const disc = [10, 20, 30, 40].includes(discN) ? discN : 0
 
-  const newerN = Number(sp.get("newer"))
-  const newer = [30, 90].includes(newerN) ? newerN : 0
+  // The listing has no creation dates, so old ?newer= links are ignored.
+  const newer = 0
 
   // Prefer pipe-separated tags; fall back to legacy comma lists
   const tagsRaw = sp.get("tags") || ""
@@ -92,6 +92,8 @@ export const parseCatalogFiltersFromSearchParams = (
     top: sp.get("top") === "1" || sp.get("top") === "true",
     sch: sp.get("sch") === "1" || sp.get("sch") === "true",
     off: sp.get("off") === "1" || sp.get("off") === "true",
+    previouslyBought:
+      sp.get("previously_bought") === "true" || sp.get("previously_bought") === "1",
     sort,
     q: (sp.get("search") || sp.get("q") || "").trim(),
     cols,
@@ -136,6 +138,7 @@ export const catalogFiltersToQuery = (
   if (f.sch) next.set("sch", "1")
   if (f.off) next.set("off", "1")
   if (f.q) next.set("search", f.q)
+  if (f.previouslyBought) next.set("previously_bought", "true")
   return next
 }
 

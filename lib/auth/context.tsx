@@ -5,6 +5,7 @@ import { flushSync } from "react-dom"
 import { mutate as swrMutate } from "swr"
 import { setApiBaseUrl, setUnauthorizedHandler } from "../api/client"
 import { validateOrderitSession } from "../api/orderit-settings"
+import { clearClientCaches } from "./clear-client-caches"
 import { purgeLegacySession } from "./legacy-session"
 import type { AuthUser } from "./types"
 
@@ -30,14 +31,6 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
-
-const clearClientCaches = async () => {
-  try {
-    await swrMutate(() => true, undefined, { revalidate: false })
-  } catch {
-    /* ignore */
-  }
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)

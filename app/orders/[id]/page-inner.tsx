@@ -34,6 +34,9 @@ import {
 } from "@/lib/api/print"
 import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
+import { buyAgainMessage, paidLines } from "@/lib/orders/buy-again"
+import { repriceLines } from "@/lib/orders/current-price"
+import { fetchItemDetail } from "@/lib/orders/fetch-item-detail"
 import { ibmPlexSans } from "@/lib/fonts/ibm-plex-sans"
 import { formatDate } from "@/lib/utils/date"
 import { formatPrice } from "@/lib/utils/currency"
@@ -340,17 +343,32 @@ export default function OrderDetailsPageInner() {
     setBuyAgainState("busy")
     try {
       const warehouse = resolvedWarehouse || user.defaultWarehouse || ""
+      const current = await repriceLines(
+        paidLines(order.items),
+        (item) => ({ code: item.productId, qty: item.qty, uom: item.unit }),
+        (code) => fetchItemDetail(code, user, warehouse)
+      )
+      const addedCodes = new Set(current.priced.map(({ line }) => line.productId))
+      const skippedNames = current.skipped
+        .filter((i) => !addedCodes.has(i.productId))
+        .map((i) => i.name)
+      const message = buyAgainMessage(current.priced.length, skippedNames)
+      if (!current.priced.length) {
+        toast.error(message)
+        setBuyAgainState("idle")
+        return
+      }
       await addItems(
-        order.items.map((item) => ({
+        current.priced.map(({ line: item, rate, uom }) => ({
           item_code: item.productId,
           qty: item.qty,
-          rate: item.unitPrice > 0 ? item.unitPrice : 0,
-          uom: item.unit,
+          rate,
+          uom,
           warehouse,
         }))
       )
-      const n = order.items.length
-      toast.success(`${n} item${n > 1 ? "s" : ""} added to cart`)
+      if (skippedNames.length) toast.message(message)
+      else toast.success(message)
       setBuyAgainState("done")
       window.setTimeout(() => setBuyAgainState("idle"), 1800)
     } catch (err: unknown) {
@@ -615,7 +633,15 @@ export default function OrderDetailsPageInner() {
                             <Link className="th" href={href} aria-label={`Open ${item.name}`}>
                               {src ? (
                                 // eslint-disable-next-line @next/next/no-img-element
-                                <img src={src} alt="" />
+                                <img
+                                  src={src}
+                                  alt=""
+                                  onError={(event) => {
+                                    const img = event.currentTarget
+                                    if (img.src.includes("no-image.svg")) return
+                                    img.src = "/no-image.svg"
+                                  }}
+                                />
                               ) : (
                                 <ProductImagePlaceholder />
                               )}

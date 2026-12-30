@@ -29,7 +29,7 @@ export type CatalogProduct = {
    * When false, qty is from top-selling / purchase history — show "sold" only.
    */
   soldIsLastMonth?: boolean
-  /** e.g. "sold in 6 months" for get_top_selling_items */
+  /** e.g. "sold in 6 months" for card v3 `qty_sold_6_months` */
   soldCaption?: string
   /** ISO date or days-since for New Arrivals; null when unknown */
   addedDate: string | null
@@ -65,6 +65,8 @@ export type CatalogFilters = {
   sort: CatalogSort
   q: string
   cols: 2 | 3 | 4
+  /** Show only items the customer has bought before */
+  previouslyBought?: boolean
 }
 
 export type CatalogPageResult = {

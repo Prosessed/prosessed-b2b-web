@@ -1,9 +1,12 @@
-export type MyOrderStatus =
+export type KnownOrderStatus =
   | "Reviewing"
   | "Order Confirmed"
   | "Invoiced"
   | "Ready to Pick Up"
   | "Delivered"
+
+/** A portal status, or the server's own status text when the portal has no name for it. */
+export type MyOrderStatus = KnownOrderStatus | (string & {})
 
 export type MyOrderItem = {
   itemCode: string
@@ -12,6 +15,8 @@ export type MyOrderItem = {
   qty: number
   uom?: string
   rate?: number
+  /** The server marked this line as free goods. */
+  isFree?: boolean
 }
 
 export type MyOrder = {
@@ -44,7 +49,7 @@ export type MyOrdersFilters = {
   per: 5 | 10 | 20
 }
 
-export const STATUS_LABELS: Record<MyOrderStatus, string> = {
+export const STATUS_LABELS: Record<KnownOrderStatus, string> = {
   Reviewing: "Reviewing",
   "Order Confirmed": "Order confirmed",
   Invoiced: "Invoiced",
@@ -52,13 +57,16 @@ export const STATUS_LABELS: Record<MyOrderStatus, string> = {
   Delivered: "Delivered",
 }
 
-export const STATUS_LIST: MyOrderStatus[] = [
+export const STATUS_LIST: KnownOrderStatus[] = [
   "Reviewing",
   "Order Confirmed",
   "Invoiced",
   "Ready to Pick Up",
   "Delivered",
 ]
+
+export const statusLabel = (status: MyOrderStatus): string =>
+  (STATUS_LABELS as Record<string, string>)[status] ?? status
 
 export const TOTAL_OPTIONS: [MyOrdersTotalFilter, string][] = [
   ["any", "Any amount"],

@@ -3,7 +3,7 @@
 import Link from "next/link"
 import { getApiBaseUrl } from "@/lib/api/client"
 import { formatPrice } from "@/lib/utils/currency"
-import { getDisplayImageUrl, resolveLineItemImage } from "@/lib/utils/image-url"
+import { getThumbnailImageUrl, NO_IMAGE_SRC, resolveLineItemImage } from "@/lib/utils/image-url"
 import { getHeadline, hasInvoiceStatus } from "@/features/orders/my-orders-status"
 import { formatOrderDateLong } from "@/features/orders/my-orders-status"
 import type { MyOrder } from "@/features/orders/my-orders-types"
@@ -129,7 +129,7 @@ export const MyOrdersCard = ({
                   imageByItemCode
                 )
                 const src =
-                  getDisplayImageUrl(resolved, getApiBaseUrl()) || "/placeholder.svg"
+                  getThumbnailImageUrl(resolved, getApiBaseUrl()) || NO_IMAGE_SRC
                 return (
                   <div className="it" key={item.itemCode}>
                     <div className="th">

@@ -192,6 +192,7 @@ const adaptLineItem = (row: Record<string, unknown>): OrderDetailsItem => {
 
   return {
     productId,
+    isFree: Boolean(Number(row.is_free_item)),
     name,
     imageUrl,
     qty,
@@ -288,7 +289,7 @@ export const adaptOrderDetails = (
     Boolean(invoiceId)
   if (!hasOrderSignal) return null
 
-  const status = mapWorkflowToMyOrderStatus(workflow)
+  const status = mapWorkflowToMyOrderStatus(workflow) || "Reviewing"
   const hasInvoice = invoices.length > 0 || hasInvoiceStatus(status)
 
   const shipToAddress = resolveShipToAddress(m)

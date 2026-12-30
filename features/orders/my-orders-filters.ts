@@ -1,7 +1,8 @@
 import { formatDate, toLocalISODate, toLocalISODateDaysAfter } from "@/lib/utils/date"
 import type { MyOrder, MyOrdersFilters, MyOrderStatus, MyOrdersQuick } from "./my-orders-types"
-import { STATUS_LIST, TOTAL_OPTIONS } from "./my-orders-types"
+import { TOTAL_OPTIONS } from "./my-orders-types"
 import { hasInvoiceStatus } from "./my-orders-status"
+import { isIsoDate } from "@/lib/orders/date-range"
 
 export const DATE_QUICK_LABELS: Record<Exclude<MyOrdersQuick, "">, string> = {
   "7": "Last 7 days",
@@ -53,11 +54,10 @@ const parsePer = (value: string | null): 5 | 10 | 20 => {
 
 const parseStatuses = (raw: string | null): MyOrderStatus[] => {
   if (!raw?.trim()) return []
-  const allowed = new Set(STATUS_LIST)
   return raw
     .split(",")
     .map((s) => s.trim())
-    .filter((s): s is MyOrderStatus => allowed.has(s as MyOrderStatus))
+    .filter(Boolean)
 }
 
 const isQuickPreset = (raw: string | null): raw is Exclude<MyOrdersQuick, ""> =>
@@ -65,8 +65,10 @@ const isQuickPreset = (raw: string | null): raw is Exclude<MyOrdersQuick, ""> =>
 
 export const parseMyOrdersFiltersFromSearchParams = (sp: URLSearchParams): MyOrdersFilters => {
   const quickParam = sp.get("quick")
-  const fromParam = sp.get("from")
-  const toParam = sp.get("to")
+  const fromRaw = sp.get("from")
+  const toRaw = sp.get("to")
+  const fromParam = fromRaw && isIsoDate(fromRaw) ? fromRaw : null
+  const toParam = toRaw && isIsoDate(toRaw) ? toRaw : null
 
   // Prefer explicit quick preset over from/to (clear-all and quick buttons write both).
   let quick: MyOrdersQuick = ""
@@ -97,7 +99,7 @@ export const parseMyOrdersFiltersFromSearchParams = (sp: URLSearchParams): MyOrd
     from,
     to,
     quick,
-    q: sp.get("q")?.trim() ?? "",
+    q: sp.get("q") ?? "",
     statuses: parseStatuses(sp.get("status")),
     total,
     inv: sp.get("inv") === "1",

@@ -20,6 +20,8 @@ export type OrderDetailsItem = {
   qty: number
   unit: string
   unitPrice: number
+  /** The server marked this line as free goods. */
+  isFree?: boolean
   lineAmount: number
   /** Percent as charged on this line (e.g. 10). Null when unknown. */
   gstRate: number | null

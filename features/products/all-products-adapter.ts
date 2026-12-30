@@ -244,6 +244,15 @@ const pickSoldLastMonth = (raw: any): number | null => pickExplicitLastMonthSold
 const pickSoldIsLastMonth = (raw: any): boolean =>
   pickExplicitLastMonthSold(raw) != null
 
+/** `get_all_items_card_v3` last-6-month sold qty. Ignore stock qty and sort keys. */
+const pickSixMonthSold = (raw: any): number | null => {
+  if (!raw || typeof raw !== "object") return null
+  if (raw.qty_sold_6_months == null || raw.qty_sold_6_months === "") return null
+  const qty = Number(raw.qty_sold_6_months)
+  if (!Number.isFinite(qty) || qty <= 0) return null
+  return qty
+}
+
 const schemesFromPricingRules = (raw: any): CatalogScheme[] => {
   const out: CatalogScheme[] = []
   const rules = resolvePricingRuleDetails(raw)
@@ -448,21 +457,36 @@ export const adaptCatalogProduct = (raw: any): CatalogProduct => {
 
   const hasScheme = schemes.length > 0 || hasSchemeFlag || hasPromoSchemeIds
 
-  const isTopSeller =
-    isTruthyFlag(raw?.is_top_seller ?? raw?.isTopSeller ?? raw?.top_seller ?? raw?.top) ||
-    tagList.some((t) => TOP_SELLER_TAG_RE.test(t))
+  const hasTopSellingFlag =
+    raw != null &&
+    typeof raw === "object" &&
+    Object.prototype.hasOwnProperty.call(raw, "is_top_selling")
+  // Card v3 marks top sellers itself. A tag must not add the badge to other items.
+  const isTopSeller = hasTopSellingFlag
+    ? isTruthyFlag(raw.is_top_selling)
+    : isTruthyFlag(
+        raw?.is_top_seller ?? raw?.isTopSeller ?? raw?.top_seller
+      ) || tagList.some((t) => TOP_SELLER_TAG_RE.test(t))
 
-  const soldLastMonth = pickSoldLastMonth(raw)
+  const soldSixMonths = pickSixMonthSold(raw)
+  const soldLastMonth = soldSixMonths ?? pickSoldLastMonth(raw)
   const soldIsLastMonth =
-    soldLastMonth != null ? pickSoldIsLastMonth(raw) : undefined
+    soldSixMonths != null
+      ? false
+      : soldLastMonth != null
+        ? pickSoldIsLastMonth(raw)
+        : undefined
   const soldCaption =
     typeof raw?.soldCaption === "string" && raw.soldCaption.trim()
       ? String(raw.soldCaption).trim()
-      : soldIsLastMonth
-        ? "sold last month"
-        : undefined
+      : soldSixMonths != null
+        ? "sold in 6 months"
+        : soldIsLastMonth
+          ? "sold last month"
+          : undefined
 
   const addedDate =
+    (typeof raw?.arrival_date === "string" && raw.arrival_date) ||
     (typeof raw?.creation === "string" && raw.creation) ||
     (typeof raw?.added_date === "string" && raw.added_date) ||
     (typeof raw?.addedDate === "string" && raw.addedDate) ||
@@ -589,8 +613,14 @@ export const sortCatalogClient = (
   items: CatalogProduct[],
   sort: CatalogFilters["sort"]
 ): CatalogProduct[] => {
-  if (sort === "pa") return [...items].sort((a, b) => a.price - b.price)
-  if (sort === "pd") return [...items].sort((a, b) => b.price - a.price)
+  // Unpriced items are not "cheapest": keep them last in both price orders.
+  const unpriced = (x: CatalogProduct) => (x.price > 0 ? 0 : 1)
+  if (sort === "pa") {
+    return [...items].sort((a, b) => unpriced(a) - unpriced(b) || a.price - b.price)
+  }
+  if (sort === "pd") {
+    return [...items].sort((a, b) => unpriced(a) - unpriced(b) || b.price - a.price)
+  }
   if (sort === "na") {
     return [...items].sort((a, b) =>
       a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
@@ -961,8 +991,7 @@ export const mergeSelectedTagsIntoProduct = (
     ...parseSchemesFromTags(tagsField),
   ])
   const imageTags = nonSchemeImageTags(tagList, schemes)
-  const isTopSeller =
-    product.isTopSeller || tagList.some((t) => TOP_SELLER_TAG_RE.test(t))
+  const isTopSeller = product.isTopSeller
 
   let offeredItemName = product.offeredItemName
   if (!offeredItemName) {
@@ -982,8 +1011,4 @@ export const mergeSelectedTagsIntoProduct = (
   }
 }
 
-export const PLACEHOLDER_IMAGE =
-  "data:image/svg+xml;utf8," +
-  encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150"><rect width="200" height="150" fill="#f3f4f6"/><path d="M100 48l34 18v36l-34 18-34-18V66z" fill="none" stroke="#c4c9d0" stroke-width="3"/></svg>'
-  )
+export const PLACEHOLDER_IMAGE = "/no-image.svg"

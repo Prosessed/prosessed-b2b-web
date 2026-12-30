@@ -10,9 +10,12 @@ import { useBannersAndDeals } from "@/lib/api/hooks"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getApiBaseUrl } from "@/lib/api/client"
 import { getDisplayImageUrl } from "@/lib/utils/image-url"
-import { defaultDeals } from "@/lib/content/default-home-marketing"
 
-export function StickyDealCards() {
+type StickyDealCardsProps = {
+  cardsOnly?: boolean
+}
+
+export function StickyDealCards({ cardsOnly = false }: StickyDealCardsProps) {
   const { data, isLoading, isValidating } = useBannersAndDeals()
 
   const deals = (data?.deals || []).map((deal, index) => ({
@@ -32,44 +35,48 @@ export function StickyDealCards() {
           : "from-emerald-500 to-green-700",
   }))
 
-  const waitingForDeals = !data || isLoading || isValidating
-  const displayDeals = deals.length > 0 ? deals : defaultDeals
+  const waitingForDeals = isLoading || isValidating
+  if (!waitingForDeals && deals.length === 0) return null
 
   if (waitingForDeals && deals.length === 0) {
     return (
-      <section className="py-8" aria-busy="true" aria-label="Loading special deals">
-        <div className="flex items-center justify-between mb-6">
-          <h2 className="text-3xl font-black tracking-tight">Special Deals</h2>
-        </div>
+      <div className={cardsOnly ? undefined : "py-8"} aria-busy="true" aria-label="Loading special deals">
+        {cardsOnly ? null : (
+          <div className="flex items-center justify-between mb-6">
+            <h2 className="text-3xl font-black tracking-tight">Special Deals</h2>
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {[1, 2, 3].map((i) => (
             <Skeleton key={i} className="aspect-video rounded-lg" />
           ))}
         </div>
-      </section>
+      </div>
     )
   }
 
   return (
-    <section className="py-8" aria-label="Special deals">
-      <div className="flex items-end justify-between gap-4 mb-6">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground mb-1">
-            Trade schemes
-          </p>
-          <h2 className="text-2xl sm:text-3xl font-black tracking-tight">Special Deals</h2>
+    <section className={cardsOnly ? undefined : "py-8"} aria-label="Special deals">
+      {cardsOnly ? null : (
+        <div className="flex items-end justify-between gap-4 mb-6">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground mb-1">
+              Trade schemes
+            </p>
+            <h2 className="text-2xl sm:text-3xl font-black tracking-tight">Special Deals</h2>
+          </div>
+          <Link
+            href="/products"
+            className="text-sm font-bold text-primary flex items-center gap-1.5 hover:gap-2 transition-all shrink-0"
+            aria-label="View all products"
+          >
+            View all
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
         </div>
-        <Link
-          href="/products"
-          className="text-sm font-bold text-primary flex items-center gap-1.5 hover:gap-2 transition-all shrink-0"
-          aria-label="View all products"
-        >
-          View all
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </Link>
-      </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 md:gap-6">
-        {displayDeals.map((deal, index) => (
+        {deals.map((deal, index) => (
           <motion.div
             key={deal.id}
             initial={{ opacity: 0, y: 20 }}

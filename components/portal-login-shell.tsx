@@ -38,7 +38,7 @@ const FOOTER_LINKS: NavItem[] = [
 const HERO_HIGHLIGHTS: IconItem[] = [
   { label: "Trade pricing", icon: Tag },
   { label: "Easy reorders", icon: ShoppingBasket },
-  { label: "Fast quotes", icon: FileText },
+  { label: "Order tracking", icon: FileText },
   { label: "Clear ledger", icon: Wallet },
 ]
 
@@ -49,8 +49,8 @@ const FEATURE_CARDS: FeatureCard[] = [
     icon: Tag,
   },
   {
-    title: "Quotes and orders",
-    body: "Request a quote, convert it to an order and follow it through to delivery.",
+    title: "Orders and tracking",
+    body: "Place an order and follow it through to delivery.",
     icon: FileText,
   },
   {
@@ -119,8 +119,8 @@ export const PortalLoginShell = ({
                 </h1>
                 <div className="mt-6 h-0.5 w-24 bg-primary" aria-hidden />
                 <p className="mt-6 max-w-md text-lg leading-relaxed text-muted-foreground">
-                  Place orders, request quotes, check your ledger and pay invoices — all
-                  from one trade account.
+                  Place orders, check your ledger and raise returns — all from one trade
+                  account.
                 </p>
 
                 <ul className="mt-8 grid max-w-md grid-cols-2 gap-5 sm:grid-cols-4">
@@ -176,7 +176,7 @@ export const PortalLoginShell = ({
               </p>
             )}
             <p className="mt-4 max-w-xs text-sm leading-relaxed text-primary-foreground/90">
-              Wholesale ordering, quotes and account management in one portal.
+              Wholesale ordering and account management in one portal.
             </p>
           </div>
 

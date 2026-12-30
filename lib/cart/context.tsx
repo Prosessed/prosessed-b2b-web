@@ -7,6 +7,7 @@ import {
   getFullCart,
   modifyCart,
   submitCart,
+  unwrapCartApiPayload,
   type CartItem,
   type GetCartResponse,
   type GetFullCartResponse,
@@ -26,55 +27,119 @@ import {
 } from "react"
 import useSWR, { useSWRConfig } from "swr"
 import { findCartLineByItemCode, normalizeItemCode } from "@/lib/cart/utils"
+import {
+  addedQty,
+  lineUpdateForSync,
+  mergeCartItems,
+  mergeCartResponse,
+  shouldKeepLocalCart,
+} from "@/lib/cart/rules"
+import {
+  deleteCartLines,
+  isQuotationGone,
+  keepUnsavedLines,
+  localCartTotals,
+  readServerCart,
+} from "@/lib/cart/server-cart"
 
-// Save for later is disabled for this release — localStorage can hide ERP cart lines.
-// import { readSavedForLater } from "@/features/cart/saved-for-later"
-//
-// /** Hide Saved-for-later SKUs still sitting on an ERP draft quotation. */
-// const stripSavedForLaterLines = (
-//   cart: GetFullCartResponse["cart"] | null,
-//   customerId: string | undefined
-// ): GetFullCartResponse["cart"] | null => {
-//   if (!cart?.items?.length || !customerId) return cart
-//   let savedCodes: Set<string>
-//   try {
-//     savedCodes = new Set(
-//       readSavedForLater(customerId)
-//         .map((row) => normalizeItemCode(row.item_code))
-//         .filter(Boolean)
-//     )
-//   } catch {
-//     return cart
-//   }
-//   if (!savedCodes.size) return cart
-//   const items = cart.items.filter(
-//     (it) => !savedCodes.has(normalizeItemCode(it.item_code))
-//   )
-//   if (!items.length) return null
-//   if (items.length === cart.items.length) return cart
-//   const total = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0)
-//   return {
-//     ...cart,
-//     items,
-//     total,
-//     grand_total: total,
-//   }
-// }
+const localCartStorageKey = (customerId: string) => `b2b.cart.local.${customerId}`
 
-/** Merge rapid taps of the same SKU into one line (sum qty). */
-const mergeCartItems = (items: CartItem[]): CartItem[] => {
-  const map = new Map<string, CartItem>()
-  for (const item of items) {
-    const key = normalizeItemCode(item.item_code)
-    if (!key) continue
-    const prev = map.get(key)
-    if (prev) {
-      map.set(key, { ...prev, qty: (prev.qty || 0) + (item.qty || 0) })
-    } else {
-      map.set(key, { ...item })
+type StoredLocalCart = {
+  cart: GetFullCartResponse["cart"] | null
+  touchedCodes: string[]
+}
+
+const readStoredLocalCart = (customerId: string): StoredLocalCart | null => {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = sessionStorage.getItem(localCartStorageKey(customerId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as StoredLocalCart | GetFullCartResponse["cart"]
+    if (parsed && Array.isArray((parsed as StoredLocalCart).touchedCodes)) {
+      const stored = parsed as StoredLocalCart
+      const touchedCodes = stored.touchedCodes
+        .map((code) => normalizeItemCode(code))
+        .filter(Boolean)
+      if (!touchedCodes.length) return null
+      return { cart: stored.cart ?? null, touchedCodes }
     }
+    const legacyCart = parsed as GetFullCartResponse["cart"]
+    if (!legacyCart?.items?.length) return null
+    return {
+      cart: legacyCart,
+      touchedCodes: legacyCart.items
+        .map((item) => normalizeItemCode(item.item_code))
+        .filter(Boolean),
+    }
+  } catch {
+    return null
   }
-  return Array.from(map.values())
+}
+
+const writeStoredLocalCart = (
+  customerId: string,
+  cart: GetFullCartResponse["cart"] | null,
+  touchedCodes: string[]
+) => {
+  if (typeof window === "undefined") return
+  try {
+    if (!touchedCodes.length) {
+      sessionStorage.removeItem(localCartStorageKey(customerId))
+      return
+    }
+    sessionStorage.setItem(
+      localCartStorageKey(customerId),
+      JSON.stringify({ cart, touchedCodes } satisfies StoredLocalCart)
+    )
+  } catch {
+    /* ignore quota */
+  }
+}
+
+/** Keep server lines the shopper has not changed, and local lines they have. */
+const mergeServerCartWithLocalChanges = (
+  serverCart: GetFullCartResponse["cart"] | null,
+  localCart: GetFullCartResponse["cart"] | null,
+  touchedCodes: Set<string>
+): GetFullCartResponse["cart"] | null => {
+  if (!touchedCodes.size) return serverCart
+
+  const localItems = localCart?.items || []
+  const localByCode = new Map(
+    localItems.map((item) => [normalizeItemCode(item.item_code), item])
+  )
+  const mergedItems: NonNullable<GetFullCartResponse["cart"]>["items"] = []
+  const seen = new Set<string>()
+
+  for (const item of serverCart?.items || []) {
+    const code = normalizeItemCode(item.item_code)
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    if (!touchedCodes.has(code)) {
+      mergedItems.push(item)
+      continue
+    }
+    const local = localByCode.get(code)
+    if (local) mergedItems.push(local)
+  }
+
+  for (const item of localItems) {
+    const code = normalizeItemCode(item.item_code)
+    if (!code || seen.has(code) || !touchedCodes.has(code)) continue
+    seen.add(code)
+    mergedItems.push(item)
+  }
+
+  if (!mergedItems.length) return null
+
+  const base = serverCart || localCart
+  if (!base) return null
+  return {
+    ...base,
+    name: serverCart?.name || localCart?.name || base.name,
+    items: mergedItems,
+    ...localCartTotals(mergedItems),
+  }
 }
 
 const extractQuotation = (
@@ -87,6 +152,13 @@ const extractQuotation = (
   return wrapped?.quotation ?? wrapped?.message?.quotation ?? null
 }
 
+export type AddItemsOptions = {
+  /** Skip listeners that react to newly added items, e.g. when undoing a removal. */
+  silent?: boolean
+}
+
+type ItemsAddedListener = (itemCodes: string[]) => void
+
 interface CartContextType {
   /** Full cart when on cart page or sidebar (get_full_cart); otherwise get_cart_v2. */
   cart: GetFullCartResponse["cart"] | null
@@ -97,14 +169,25 @@ interface CartContextType {
   setUseFullCart: (use: boolean) => void
   addItem: (item: CartItem) => Promise<void>
   /** Batch-add many lines in one (or few) API calls — used by Buy it again. */
-  addItems: (items: CartItem[]) => Promise<void>
+  addItems: (items: CartItem[], options?: AddItemsOptions) => Promise<void>
+  /** Notified after items are added to the cart. Returns an unsubscribe function. */
+  subscribeToItemsAdded: (listener: ItemsAddedListener) => () => void
+  /** Reads the latest cart state, including changes not yet rendered. */
+  hasCartItem: (itemCode: string) => boolean
   updateItem: (itemId: string, updates: Partial<CartItem>) => Promise<void>
   removeItem: (itemId: string) => Promise<void>
+  /** Remove every line, including the last one, so Clear cart cannot leave a leftover SKU. */
+  clearCartItems: () => Promise<void>
   updateCart: (updates: Record<string, any>) => Promise<void>
   refreshCart: () => Promise<void>
   submitQuotation: (params?: { signature_base64?: string; order_quote_logic?: SubmitCartParams["order_quote_logic"] }) => Promise<void>
-  placeOrder: (params: Omit<CreateSalesOrderFromCartParams, "quotation_id">) => Promise<void>
+  placeOrder: (
+    params: Omit<CreateSalesOrderFromCartParams, "quotation_id"> & { note?: string }
+  ) => Promise<void>
   clearCart: () => void
+  /** Set when local changes could not be saved to the server. */
+  syncError: string | null
+  retrySync: () => Promise<void>
 }
 
 const CartContext = createContext<CartContextType | undefined>(undefined)
@@ -117,6 +200,15 @@ const normalizeCart = (
   if (!Array.isArray(cart.items) || cart.items.length === 0) return null
   return cart
 }
+
+/** Local-only cart names must never be sent to get_cart / get_full_cart. */
+const serverQuotationId = (id: string | null | undefined): string | undefined => {
+  if (!id || id === "optimistic-pending" || id.startsWith("optimistic-")) return undefined
+  return id
+}
+
+const localCartHasItems = (cart: GetFullCartResponse["cart"] | null | undefined) =>
+  Boolean(cart?.items?.length)
 
 /** Last-line delete often 417s; we drop the draft locally and ignore it on refetch. */
 const discardedQuotesKey = (customerId: string) =>
@@ -147,10 +239,29 @@ const writeDiscardedQuotes = (customerId: string, ids: Set<string>) => {
   }
 }
 
+/**
+ * Cart state lives in refs as well as React state, so it must not outlive the
+ * customer who built it. Signing out or switching account starts a new session.
+ */
 export function CartProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
+  const owner = user?.customerId ?? null
+  const [session, setSession] = useState({ owner, generation: 0 })
+  if (session.owner !== owner) {
+    setSession({
+      owner,
+      generation: session.owner ? session.generation + 1 : session.generation,
+    })
+  }
+
+  return <CartSession key={session.generation}>{children}</CartSession>
+}
+
+function CartSession({ children }: { children: ReactNode }) {
+  const { user } = useAuth()
   const [quotationId, setQuotationId] = useState<string | null>(null)
-  const [useFullCart, setUseFullCart] = useState(false)
+  const [useFullCart, setUseFullCartState] = useState(false)
+  const [cartSyncing, setCartSyncing] = useState(false)
   const prevCartNameRef = useRef<string | null>(null)
 
   // `quotationId`/`data.cart` (React state) only reflect reality once a render has
@@ -166,13 +277,43 @@ export function CartProvider({ children }: { children: ReactNode }) {
   /** While > 0, SWR cart fetcher must not hit the network (avoids 417 vs modify). */
   const mutationDepthRef = useRef(0)
   const discardedQuotesRef = useRef<Set<string>>(new Set())
+  const discardedCustomerRef = useRef<string | null>(null)
   const useFullCartRef = useRef(useFullCart)
   useFullCartRef.current = useFullCart
+  /** Local add/qty/remove while browsing. Server write waits until cart is opened. */
+  const cartDirtyRef = useRef(false)
+  const touchedCodesRef = useRef<Set<string>>(new Set())
+  const cartSyncInFlightRef = useRef<Promise<void> | null>(null)
+  /** Blocks cart GETs while the cart page is saving local adds. */
+  const cartReadLockRef = useRef(0)
+  /** Full cart was just loaded for this cart visit — skip a second get_full_cart. */
+  const cartFullCacheFreshRef = useRef(false)
+  const cartFullFetchRef = useRef<Promise<GetFullCartResponse["cart"] | null> | null>(null)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  const syncFailedRef = useRef(false)
+  const lastWriteAtRef = useRef(0)
+  /** A refresh was asked for and has not run yet, even if its timer was cancelled. */
+  const revalidatePendingRef = useRef(false)
+  const scheduleRevalidateRef = useRef<() => void>(() => undefined)
+
+  // Load discarded draft ids before the first cart fetch. An effect is too late:
+  // get_cart can return the leftover last line and paint it before the effect runs.
+  if (typeof window !== "undefined") {
+    const customerId = user?.customerId ?? null
+    if (customerId && discardedCustomerRef.current !== customerId) {
+      discardedCustomerRef.current = customerId
+      discardedQuotesRef.current = readDiscardedQuotes(customerId)
+    } else if (!customerId && discardedCustomerRef.current) {
+      discardedCustomerRef.current = null
+      discardedQuotesRef.current = new Set()
+    }
+  }
 
   useEffect(() => {
     discardedQuotesRef.current = user?.customerId
       ? readDiscardedQuotes(user.customerId)
       : new Set()
+    discardedCustomerRef.current = user?.customerId ?? null
   }, [user?.customerId])
 
   const revalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -191,7 +332,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
-    const run = mutationQueueRef.current.then(async () => {
+    const runTask = async () => {
       if (revalidateTimerRef.current) {
         clearTimeout(revalidateTimerRef.current)
         revalidateTimerRef.current = null
@@ -201,19 +342,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
         return await task()
       } finally {
         mutationDepthRef.current = Math.max(0, mutationDepthRef.current - 1)
+        lastWriteAtRef.current = Date.now()
+        if (revalidatePendingRef.current && !revalidateTimerRef.current) {
+          scheduleRevalidateRef.current()
+        }
       }
-    }, async () => {
-      if (revalidateTimerRef.current) {
-        clearTimeout(revalidateTimerRef.current)
-        revalidateTimerRef.current = null
-      }
-      mutationDepthRef.current += 1
-      try {
-        return await task()
-      } finally {
-        mutationDepthRef.current = Math.max(0, mutationDepthRef.current - 1)
-      }
-    })
+    }
+    const run = mutationQueueRef.current.then(runTask, runTask)
     mutationQueueRef.current = run.then(
       () => undefined,
       () => undefined
@@ -223,6 +358,80 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const { mutate: globalMutate } = useSWRConfig()
 
+  const clearCartDirty = useCallback(() => {
+    cartDirtyRef.current = false
+    touchedCodesRef.current = new Set()
+    if (user?.customerId) writeStoredLocalCart(user.customerId, null, [])
+    syncFailedRef.current = false
+    setSyncError(null)
+  }, [user?.customerId])
+
+  const readCart = useCallback(async (qId: string | undefined, full: boolean) => {
+    if (!user) return { cart: null as GetFullCartResponse["cart"] | null, gone: false }
+    return readServerCart<NonNullable<GetFullCartResponse["cart"]>>(async (id) => {
+      const response = (full
+        ? await getFullCart(id, user.customerId, user)
+        : await getCart(id, user.customerId, user)) as unknown as {
+        cart?: GetFullCartResponse["cart"]
+        message?: { cart?: GetFullCartResponse["cart"] }
+      }
+      const cartData = response?.message?.cart ?? response?.cart ?? null
+      const payload = unwrapCartApiPayload(response)
+      // An error reply is not proof that the cart is empty.
+      if (!cartData && payload.status === "error") {
+        throw new Error(String(payload.message || "Could not load the cart."))
+      }
+      return normalizeCart(cartData)
+    }, qId)
+  }, [user])
+
+  /** The quotation was ordered or emptied elsewhere. Only unsaved changes survive. */
+  const dropDeadQuotation = useCallback(() => {
+    prevCartNameRef.current = null
+    setQuotationIdSynced(null)
+    cartFullCacheFreshRef.current = false
+    const kept = cartDirtyRef.current
+      ? keepUnsavedLines(cartRef.current, touchedCodesRef.current)
+      : null
+    cartRef.current = kept
+    if (kept) {
+      touchedCodesRef.current = new Set(kept.items.map((l) => normalizeItemCode(l.item_code)))
+      if (user?.customerId) {
+        writeStoredLocalCart(user.customerId, kept, [...touchedCodesRef.current])
+      }
+    } else {
+      clearCartDirty()
+    }
+    void globalMutate(
+      (key) => Array.isArray(key) && key[0] === "cart" && key[1] === user?.customerId,
+      { cart: kept },
+      { revalidate: false }
+    )
+  }, [user, setQuotationIdSynced, clearCartDirty, globalMutate])
+
+  /** The server has no cart. Drop an old local copy, e.g. emptied in another tab. */
+  const emptyServerReply = () => {
+    const keep = shouldKeepLocalCart({
+      serverHasCart: false,
+      localHasItems: localCartHasItems(cartRef.current),
+      dirty: cartDirtyRef.current,
+      msSinceWrite: Date.now() - lastWriteAtRef.current,
+      ok: true,
+    })
+    if (keep) return { cart: cartRef.current }
+    if (cartRef.current) {
+      cartRef.current = null
+      prevCartNameRef.current = null
+      setQuotationIdSynced(null)
+      void globalMutate(
+        (key) => Array.isArray(key) && key[0] === "cart" && key[1] === user?.customerId,
+        { cart: null },
+        { revalidate: false }
+      )
+    }
+    return { cart: null }
+  }
+
   const { data, error, isLoading, isValidating, mutate } = useSWR<{
     cart: GetFullCartResponse["cart"] | null
   }>(
@@ -231,38 +440,62 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (!user) return { cart: null }
 
       // Mutations (esp. last-line delete) 417 when get_full_cart runs in parallel.
-      if (mutationDepthRef.current > 0) {
+      if (mutationDepthRef.current > 0 || cartReadLockRef.current > 0) {
+        return { cart: cartRef.current }
+      }
+      if (useFullCart && cartFullCacheFreshRef.current) {
         return { cart: cartRef.current }
       }
 
+      const requestQuotationId = serverQuotationId(quotationId)
+
       try {
         if (useFullCart) {
-          const response = (await getFullCart(
-            quotationId || undefined,
-            user.customerId,
-            user
-          )) as GetFullCartResponse & { message?: { cart?: GetFullCartResponse["cart"] } }
-          const cartData = response?.message?.cart ?? response?.cart ?? null
-          const normalized = normalizeCart(cartData)
+          if (!cartFullFetchRef.current) {
+            cartFullFetchRef.current = readCart(requestQuotationId, true)
+              .then(({ cart, gone }) => {
+                if (gone) dropDeadQuotation()
+                return cart
+              })
+              .finally(() => {
+                cartFullFetchRef.current = null
+              })
+          }
+          const normalized = await cartFullFetchRef.current
           if (normalized?.name && discardedQuotesRef.current.has(normalized.name)) {
+            cartFullCacheFreshRef.current = true
             return { cart: null }
           }
-          return { cart: normalized }
+          cartFullCacheFreshRef.current = true
+          if (!cartDirtyRef.current) {
+            if (!normalized) return emptyServerReply()
+            return { cart: normalized }
+          }
+          return {
+            cart: mergeServerCartWithLocalChanges(
+              normalized,
+              cartRef.current,
+              touchedCodesRef.current
+            ),
+          }
         }
 
-        const response = (await getCart(
-          quotationId || undefined,
-          user.customerId,
-          user
-        )) as GetCartResponse & { message?: { cart?: GetCartResponse["cart"] } }
-        const cartData = response?.message?.cart ?? response?.cart ?? null
-        const normalized = normalizeCart(
-          cartData as GetFullCartResponse["cart"] | null
-        )
+        const { cart: normalized, gone } = await readCart(requestQuotationId, false)
+        if (gone) dropDeadQuotation()
         if (normalized?.name && discardedQuotesRef.current.has(normalized.name)) {
           return { cart: null }
         }
-        return { cart: normalized }
+        if (!cartDirtyRef.current) {
+          if (!normalized) return emptyServerReply()
+          return { cart: normalized }
+        }
+        return {
+          cart: mergeServerCartWithLocalChanges(
+            normalized,
+            cartRef.current,
+            touchedCodesRef.current
+          ),
+        }
       } catch (err) {
         console.error("[Cart Context] Failed to fetch cart:", err)
         // Keep whatever we already have (optimistic / just-created) — never wipe
@@ -285,7 +518,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   // Never re-bind a soft-discarded draft (Save for later last-line).
   useEffect(() => {
     const cartName = data?.cart?.name ?? null
-    if (!cartName || discardedQuotesRef.current.has(cartName)) return
+    if (!serverQuotationId(cartName) || discardedQuotesRef.current.has(cartName || "")) return
     if (cartName !== prevCartNameRef.current) {
       prevCartNameRef.current = cartName
       setQuotationIdSynced(cartName)
@@ -305,11 +538,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
         cartRef.current = null
         return
       }
-      // cartRef.current = stripSavedForLaterLines(data.cart, user?.customerId)
+      // Local qty/remove is newer than a cache entry that has not caught up yet.
+      if (cartDirtyRef.current) return
       cartRef.current = data.cart
       return
     }
     if (data && data.cart === null) {
+      // A null fetch must not erase items that are still waiting to be saved.
+      if (cartDirtyRef.current || localCartHasItems(cartRef.current)) return
       cartRef.current = null
     }
   }, [data, user?.customerId])
@@ -380,42 +616,42 @@ export function CartProvider({ children }: { children: ReactNode }) {
     )
   }, [user, useFullCart, globalMutate, mutate, setQuotationIdSynced])
 
-  const refreshCart = useCallback(async () => {
-    await mutate()
-  }, [mutate])
+  const markCartDirty = useCallback(
+    (itemCodes: string[]) => {
+      cartDirtyRef.current = true
+      for (const itemCode of itemCodes) {
+        const code = normalizeItemCode(itemCode)
+        if (code) touchedCodesRef.current.add(code)
+      }
+      if (user?.customerId) {
+        writeStoredLocalCart(user.customerId, cartRef.current, [
+          ...touchedCodesRef.current,
+        ])
+      }
+    },
+    [user?.customerId]
+  )
+
 
   const fetchCartSnapshot = useCallback(
     async (qId: string | null | undefined, full: boolean) => {
       if (!user) return { cart: null as GetFullCartResponse["cart"] | null }
+      const dropDiscarded = (
+        cart: GetFullCartResponse["cart"] | null
+      ): GetFullCartResponse["cart"] | null => {
+        if (cart?.name && discardedQuotesRef.current.has(cart.name)) return null
+        return cart
+      }
       try {
-        if (full) {
-          const res = (await getFullCart(
-            qId || undefined,
-            user.customerId,
-            user
-          )) as GetFullCartResponse & {
-            message?: { cart?: GetFullCartResponse["cart"] }
-          }
-          return { cart: normalizeCart(res?.message?.cart ?? res?.cart ?? null) }
-        }
-        const res = (await getCart(
-          qId || undefined,
-          user.customerId,
-          user
-        )) as GetCartResponse & {
-          message?: { cart?: GetCartResponse["cart"] }
-        }
-        return {
-          cart: normalizeCart(
-            (res?.message?.cart ?? res?.cart ?? null) as GetFullCartResponse["cart"] | null
-          ),
-        }
+        const { cart, gone } = await readCart(serverQuotationId(qId), full)
+        if (gone) dropDeadQuotation()
+        return { cart: dropDiscarded(cart) }
       } catch (err) {
         console.error("[Cart Context] Cart fetch failed:", err)
-        return { cart: cartRef.current }
+        return { cart: dropDiscarded(cartRef.current) }
       }
     },
-    [user]
+    [user, readCart, dropDeadQuotation]
   )
 
   /**
@@ -425,26 +661,333 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const applyCartCaches = useCallback(
     async (cart: GetFullCartResponse["cart"] | null, qIdOverride?: string | null) => {
       if (!user) return
+      const safeCart =
+        cart?.name && discardedQuotesRef.current.has(cart.name) ? null : cart
       const qId =
         qIdOverride !== undefined
           ? qIdOverride
-          : cart?.name ?? quotationIdRef.current ?? null
-      cartRef.current = cart
-      await Promise.all([
-        globalMutate(
-          ["cart", user.customerId, qId, false],
-          { cart },
-          { revalidate: false }
-        ),
-        globalMutate(
-          ["cart", user.customerId, qId, true],
-          { cart },
-          { revalidate: false }
-        ),
-      ])
+          : safeCart?.name ?? quotationIdRef.current ?? null
+      cartRef.current = safeCart
+      cart = safeCart
+      // The products page reads ["cart", customer, quotationId, false]. A local
+      // qty change can be stored under a different id (optimistic-pending or the
+      // quotation name), so publish the same snapshot to every key the UI may read.
+      const cacheIds = Array.from(
+        new Set<string | null>([
+          qId ?? null,
+          quotationIdRef.current,
+          safeCart?.name ?? null,
+          null,
+        ])
+      )
+      await Promise.all(
+        cacheIds.flatMap((id) => [
+          globalMutate(
+            ["cart", user.customerId, id, false],
+            { cart },
+            { revalidate: false }
+          ),
+          globalMutate(
+            ["cart", user.customerId, id, true],
+            { cart },
+            { revalidate: false }
+          ),
+        ])
+      )
     },
     [user, globalMutate]
   )
+
+  const reconcileReclaimedDraftRef = useRef<
+    ((quotationIdValue: string, requested: CartItem[]) => Promise<void>) | null
+  >(null)
+
+  const flushLocalCartToServer = useCallback(async () => {
+    if (!user || !cartDirtyRef.current) return
+
+    if (!localCartHasItems(cartRef.current) && user.customerId) {
+      const stored = readStoredLocalCart(user.customerId)
+      if (stored?.cart?.items?.length) {
+        cartRef.current = stored.cart
+        for (const code of stored.touchedCodes) touchedCodesRef.current.add(code)
+      }
+    }
+
+    const touchedCodes = new Set(touchedCodesRef.current)
+    const localItems: CartItem[] = (cartRef.current?.items || []).map((item) => ({
+      item_code: item.item_code,
+      qty: item.qty || 1,
+      rate: item.rate || 0,
+      warehouse: item.warehouse || user.defaultWarehouse || "",
+      uom: item.uom || "Units",
+      ...(item.custom_quotation_item_details
+        ? { custom_quotation_item_details: item.custom_quotation_item_details }
+        : {}),
+      ...((item as { client_rate?: boolean }).client_rate ? { client_rate: true } : {}),
+    }))
+    const localByCode = new Map(
+      localItems.map((item) => [normalizeItemCode(item.item_code), item])
+    )
+
+    const knownQuotationId =
+      quotationIdRef.current &&
+      quotationIdRef.current !== "optimistic-pending" &&
+      !discardedQuotesRef.current.has(quotationIdRef.current)
+        ? quotationIdRef.current
+        : cartRef.current?.name &&
+            cartRef.current.name !== "optimistic-pending" &&
+            !discardedQuotesRef.current.has(cartRef.current.name)
+          ? cartRef.current.name
+          : null
+
+    const localHasServerLines = (cartRef.current?.items || []).some(
+      (line) => line.name && !String(line.name).startsWith("optimistic-")
+    )
+    const removedTouchedLine = [...touchedCodes].some((code) => !localByCode.has(code))
+    // Local copies of server lines already hold the edited qty, so compare
+    // those against the server before deciding what to update.
+    const editedServerLine = (cartRef.current?.items || []).some(
+      (line) =>
+        line.name &&
+        !String(line.name).startsWith("optimistic-") &&
+        touchedCodes.has(normalizeItemCode(line.item_code))
+    )
+    // After a failed sync some lines may already be saved, so compare with the server.
+    const canReconcileFromLocal =
+      !syncFailedRef.current &&
+      Boolean(knownQuotationId) &&
+      localHasServerLines &&
+      !removedTouchedLine &&
+      !editedServerLine
+
+    let quotationId = knownQuotationId
+    let serverItems = cartRef.current?.items || []
+
+    if (!canReconcileFromLocal) {
+      const serverResponse = (await getCart(
+        serverQuotationId(knownQuotationId),
+        user.customerId,
+        user
+      )) as GetCartResponse & { message?: { cart?: GetCartResponse["cart"] } }
+      const serverCart = normalizeCart(
+        (serverResponse?.message?.cart ?? serverResponse?.cart ?? null) as GetFullCartResponse["cart"] | null
+      )
+      const serverName = serverCart?.name
+      quotationId =
+        serverName &&
+        serverName !== "optimistic-pending" &&
+        !discardedQuotesRef.current.has(serverName)
+          ? serverName
+          : knownQuotationId
+      serverItems = serverCart?.items || []
+    }
+
+    if (quotationId) {
+      quotationIdRef.current = quotationId
+      setQuotationIdSynced(quotationId)
+    }
+
+    if (!quotationId) {
+      const itemsToCreate = localItems.filter((item) =>
+        touchedCodes.has(normalizeItemCode(item.item_code))
+      )
+      if (!itemsToCreate.length) {
+        cartRef.current = null
+        await applyCartCaches(null, null)
+        cartFullCacheFreshRef.current = true
+        clearCartDirty()
+        return
+      }
+      const response = await createCart(
+        { items: itemsToCreate.map(({ client_rate: _flag, ...item }) => item) },
+        user
+      )
+      const wrapped = response as typeof response & {
+        message?: { quotation_id?: { name?: string } }
+        quotation_id?: { name?: string }
+      }
+      quotationId =
+        response.quotation_id?.name ?? wrapped.message?.quotation_id?.name ?? null
+      if (!quotationId) throw new Error("Could not save cart.")
+      // ERP can hand back a draft we discarded. Reclaim it, or every later
+      // add stays hidden behind the discarded-draft filter.
+      if (discardedQuotesRef.current.has(quotationId)) {
+        discardedQuotesRef.current.delete(quotationId)
+        if (user.customerId) writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
+        setQuotationIdSynced(quotationId)
+        await reconcileReclaimedDraftRef.current?.(quotationId, itemsToCreate)
+        quotationId = quotationIdRef.current || quotationId
+      }
+      quotationIdRef.current = quotationId
+      setQuotationIdSynced(quotationId)
+    } else {
+      const removedLines = serverItems.filter((line) => {
+        const code = normalizeItemCode(line.item_code)
+        if (!code || !touchedCodes.has(code) || localByCode.has(code)) return false
+        return Boolean(line.name) && !String(line.name).startsWith("optimistic-")
+      })
+      const deleteLine = (itemId: string) =>
+        modifyCart({ quotation_id: quotationId!, delete_item: { item_id: itemId } }, user)
+
+      // Deleting the last line often 417s, so ignore the draft instead of
+      // leaving the cart dirty and failing on every later sync.
+      if (!localItems.length && removedLines.length === serverItems.length) {
+        discardedQuotesRef.current.add(quotationId)
+        writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
+        for (const line of removedLines) {
+          try {
+            await deleteLine(line.name)
+          } catch (err) {
+            console.warn("[Cart Context] Delete failed; draft stays ignored:", err)
+          }
+        }
+        prevCartNameRef.current = null
+        setQuotationIdSynced(null)
+        clearCartDirty()
+        await applyCartCaches(null, null)
+        cartFullCacheFreshRef.current = true
+        return
+      }
+
+      const toAdd: CartItem[] = []
+      for (const item of localItems) {
+        const code = normalizeItemCode(item.item_code)
+        if (!code || !touchedCodes.has(code)) continue
+        const existing = findCartLineByItemCode(serverItems, item.item_code)
+        if (existing?.name && !String(existing.name).startsWith("optimistic-")) {
+          const update = lineUpdateForSync(existing, item)
+          if (update) {
+            await modifyCart(
+              {
+                quotation_id: quotationId,
+                update_item: { item_id: existing.name, ...update },
+              },
+              user
+            )
+          }
+        } else {
+          const { client_rate: _flag, ...newLine } = item
+          toAdd.push(newLine)
+        }
+      }
+
+      if (toAdd.length) {
+        await modifyCart(
+          toAdd.length === 1
+            ? { quotation_id: quotationId, add_item: toAdd[0] }
+            : { quotation_id: quotationId, add_items: toAdd },
+          user
+        )
+      }
+
+      for (const line of removedLines) await deleteLine(line.name)
+    }
+
+    const snapshot = await fetchCartSnapshot(quotationId, true)
+    if (snapshot.cart?.items?.length) {
+      await applyCartCaches(snapshot.cart, quotationId)
+      cartFullCacheFreshRef.current = true
+      clearCartDirty()
+      return
+    }
+
+    // Server cart came back empty even though local adds were saved or still pending.
+    // Keep showing the local lines instead of painting “Your cart is empty”.
+    if (localItems.length && cartRef.current?.items?.length) {
+      await applyCartCaches(
+        { ...cartRef.current, name: quotationId || cartRef.current.name },
+        quotationId
+      )
+      cartFullCacheFreshRef.current = true
+      return
+    }
+
+    await applyCartCaches(null, quotationId)
+    cartFullCacheFreshRef.current = true
+    clearCartDirty()
+  }, [
+    user,
+    fetchCartSnapshot,
+    applyCartCaches,
+    clearCartDirty,
+    setQuotationIdSynced,
+  ])
+
+  const saveLocalCart = async () => {
+    try {
+      await flushLocalCartToServer()
+    } catch (err) {
+      if (!isQuotationGone(err)) throw err
+      dropDeadQuotation()
+      await flushLocalCartToServer()
+    }
+  }
+  const saveLocalCartRef = useRef(saveLocalCart)
+  saveLocalCartRef.current = saveLocalCart
+
+  const syncLocalCartIfDirty = useCallback(async () => {
+    if (!cartDirtyRef.current) return
+    if (cartSyncInFlightRef.current) {
+      await cartSyncInFlightRef.current
+      return
+    }
+
+    cartReadLockRef.current += 1
+    cartFullCacheFreshRef.current = false
+    setCartSyncing(true)
+    const run = enqueue(async () => {
+      try {
+        await saveLocalCartRef.current()
+        syncFailedRef.current = false
+        setSyncError(null)
+      } catch (err) {
+        console.error("[Cart Context] Failed to sync local cart:", err)
+        syncFailedRef.current = true
+        setSyncError(err instanceof Error && err.message ? err.message : "Could not save your cart.")
+        throw err
+      }
+    }).finally(() => {
+      cartReadLockRef.current = Math.max(0, cartReadLockRef.current - 1)
+      cartSyncInFlightRef.current = null
+      setCartSyncing(false)
+    })
+    cartSyncInFlightRef.current = run
+    await run
+  }, [enqueue])
+
+  const setUseFullCart = useCallback(
+    (use: boolean) => {
+      setUseFullCartState(use)
+      useFullCartRef.current = use
+      if (!use) cartFullCacheFreshRef.current = false
+      if (use) void syncLocalCartIfDirty().catch(() => undefined)
+    },
+    [syncLocalCartIfDirty]
+  )
+
+  const refreshCart = useCallback(async () => {
+    if (useFullCartRef.current && (cartDirtyRef.current || cartSyncInFlightRef.current)) {
+      try {
+        await syncLocalCartIfDirty()
+      } catch {
+        /* Cart page still reloads whatever the server has. */
+      }
+      if (cartFullCacheFreshRef.current) return
+    }
+    await mutate()
+  }, [mutate, syncLocalCartIfDirty])
+
+  useEffect(() => {
+    if (!user?.customerId || cartDirtyRef.current) return
+    const stored = readStoredLocalCart(user.customerId)
+    if (!stored?.touchedCodes.length) return
+    cartRef.current = stored.cart
+    cartDirtyRef.current = true
+    touchedCodesRef.current = new Set(stored.touchedCodes)
+    void applyCartCaches(stored.cart, stored.cart?.name)
+    // The cart page's effects run first, so it may already be waiting for a sync.
+    if (useFullCartRef.current) void syncLocalCartIfDirty().catch(() => undefined)
+  }, [user?.customerId, applyCartCaches, syncLocalCartIfDirty])
 
   /**
    * One cart fetch only (no parallel sibling). Dual fetches after every add
@@ -452,19 +995,45 @@ export function CartProvider({ children }: { children: ReactNode }) {
    */
   const revalidateAfterModify = useCallback(async () => {
     if (!user) return
+    // A clear/remove may still be in flight. Fetching now can revive the last line.
+    if (mutationDepthRef.current > 0) {
+      if (revalidateTimerRef.current) clearTimeout(revalidateTimerRef.current)
+      revalidateTimerRef.current = setTimeout(() => {
+        revalidateTimerRef.current = null
+        void revalidateAfterModify()
+      }, 400)
+      return
+    }
+    revalidatePendingRef.current = false
     const qId = quotationIdRef.current || cartRef.current?.name || null
+    if (qId && discardedQuotesRef.current.has(qId)) {
+      await applyCartCaches(null, null)
+      return
+    }
+    if (cartDirtyRef.current) return
     const primary = await fetchCartSnapshot(qId, useFullCartRef.current)
+    // A local add made while this fetch ran must survive until the cart syncs.
+    if (cartDirtyRef.current) return
+    if (
+      primary.cart?.name &&
+      discardedQuotesRef.current.has(primary.cart.name)
+    ) {
+      await applyCartCaches(null, null)
+      return
+    }
     await applyCartCaches(primary.cart ?? null, qId)
   }, [user, fetchCartSnapshot, applyCartCaches])
 
   /** Soft refresh after a burst of mutations — never stack parallel cart GETs. */
   const scheduleRevalidate = useCallback(() => {
+    revalidatePendingRef.current = true
     if (revalidateTimerRef.current) clearTimeout(revalidateTimerRef.current)
     revalidateTimerRef.current = setTimeout(() => {
       revalidateTimerRef.current = null
       void revalidateAfterModify()
     }, 400)
   }, [revalidateAfterModify])
+  scheduleRevalidateRef.current = scheduleRevalidate
 
   /**
    * Prefer modify_cart quotation; otherwise one light get_cart_v2 for line ids.
@@ -474,8 +1043,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
     async (response: unknown) => {
       const normalized = normalizeCart(extractQuotation(response))
       if (normalized) {
+        if (
+          normalized.name &&
+          discardedQuotesRef.current.has(normalized.name)
+        ) {
+          await applyCartCaches(null, null)
+          return
+        }
         if (normalized.name) setQuotationIdSynced(normalized.name)
-        await applyCartCaches(normalized)
+        await applyCartCaches(mergeCartResponse(cartRef.current, normalized))
         if (useFullCartRef.current) scheduleRevalidate()
         return
       }
@@ -488,7 +1064,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
       const qId = quotationIdRef.current || cartRef.current?.name || null
       // Always use the lighter summary endpoint for post-mutate sync.
       const summary = await fetchCartSnapshot(qId, false)
-      await applyCartCaches(summary.cart ?? null, qId)
+      await applyCartCaches(
+        summary.cart ? mergeCartResponse(cartRef.current, summary.cart) : null,
+        qId
+      )
       if (useFullCartRef.current) scheduleRevalidate()
     },
     [
@@ -502,6 +1081,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   /** Drop a locally empty quotation so the next Add creates a fresh cart. */
   const clearEmptyQuotationState = useCallback(async () => {
+    if (revalidateTimerRef.current) {
+      clearTimeout(revalidateTimerRef.current)
+      revalidateTimerRef.current = null
+    }
     const customerId = user?.customerId
     const staleId = quotationIdRef.current
     prevCartNameRef.current = null
@@ -528,11 +1111,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const applyOptimisticAdds = useCallback(
     (items: CartItem[]) => {
       if (!user || !items.length) return
-      const prev = cartRef.current
-      const qId =
-        quotationIdRef.current ||
-        prev?.name ||
-        (prev ? null : "optimistic-pending")
+      const isDiscarded = (id: string | null | undefined) =>
+        Boolean(id && discardedQuotesRef.current.has(id))
+      const prev = isDiscarded(cartRef.current?.name) ? null : cartRef.current
+      const activeId = isDiscarded(quotationIdRef.current) ? null : quotationIdRef.current
+      const qId = activeId || prev?.name || (prev ? null : "optimistic-pending")
 
       // Empty cart (e.g. Move to cart after Save for later) still needs a shell
       // so the page does not stay on “Your cart is empty” during createCart.
@@ -558,11 +1141,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
             normalizeItemCode(it.item_code) === normalizeItemCode(item.item_code)
               ? {
                   ...it,
-                  qty: (it.qty || 0) + (item.qty || 0),
+                  qty: addedQty(it, item),
                   rate: item.rate,
-                  amount: ((it.qty || 0) + (item.qty || 0)) * item.rate,
+                  amount: addedQty(it, item) * item.rate,
                   uom: item.uom || it.uom,
                   warehouse: item.warehouse || it.warehouse,
+                  custom_quotation_item_details:
+                    item.custom_quotation_item_details || it.custom_quotation_item_details,
                 }
               : it
           )
@@ -580,16 +1165,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
             discount_amount: 0,
             item_group: "",
             price_list_rate: item.rate,
+            custom_quotation_item_details: item.custom_quotation_item_details,
           })
         }
       }
-      const total = nextItems.reduce((sum, it) => sum + (Number(it.amount) || 0), 0)
       const nextCart = {
         ...baseCart,
         name: baseCart.name || "optimistic-pending",
         items: nextItems,
-        total,
-        grand_total: total,
+        ...localCartTotals(nextItems),
       }
       cartRef.current = nextCart
       const cacheIds = Array.from(
@@ -616,6 +1200,117 @@ export function CartProvider({ children }: { children: ReactNode }) {
     },
     [user, globalMutate]
   )
+
+  /**
+   * ERP often reuses the soft-discarded open draft. That draft still holds the
+   * last cleared line, so strip anything that is not in this add request.
+   */
+  const reconcileReclaimedDraft = useCallback(
+    async (quotationIdValue: string, requested: CartItem[]) => {
+      if (!user) return
+
+      const wanted = new Map<string, CartItem>()
+      for (const item of requested) {
+        const key = normalizeItemCode(item.item_code)
+        if (!key) continue
+        const prev = wanted.get(key)
+        wanted.set(
+          key,
+          prev ? { ...item, qty: (prev.qty || 0) + (item.qty || 0) } : { ...item }
+        )
+      }
+
+      const applyFresh = async () => {
+        const fresh = await fetchCartSnapshot(
+          quotationIdValue,
+          useFullCartRef.current
+        )
+        if (fresh.cart?.items?.length) {
+          await applyCartCaches(fresh.cart, quotationIdValue)
+        }
+      }
+
+      try {
+        const snapshot = await fetchCartSnapshot(quotationIdValue, false)
+        const lines = snapshot.cart?.items ?? []
+
+        for (const line of lines) {
+          if (String(line.name).startsWith("optimistic-")) continue
+          const key = normalizeItemCode(line.item_code)
+          const want = key ? wanted.get(key) : undefined
+          if (!want) {
+            await modifyCart(
+              {
+                quotation_id: quotationIdValue,
+                delete_item: { item_id: line.name },
+              },
+              user
+            )
+            continue
+          }
+
+          const nextQty = want.qty || 1
+          if (
+            (line.qty || 0) !== nextQty ||
+            (want.uom && line.uom && line.uom !== want.uom)
+          ) {
+            await modifyCart(
+              {
+                quotation_id: quotationIdValue,
+                update_item: {
+                  item_id: line.name,
+                  qty: nextQty,
+                  rate: want.rate,
+                  uom: want.uom,
+                  warehouse: want.warehouse,
+                },
+              },
+              user
+            )
+          }
+          wanted.delete(key)
+        }
+
+        const missing = Array.from(wanted.values())
+        if (missing.length === 1) {
+          await modifyCart(
+            { quotation_id: quotationIdValue, add_item: missing[0] },
+            user
+          )
+        } else if (missing.length > 1) {
+          await modifyCart(
+            { quotation_id: quotationIdValue, add_items: missing },
+            user
+          )
+        }
+
+        await applyFresh()
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err ?? "")
+        if (!/not found|does not exist|invalid quotation/i.test(msg)) {
+          throw err
+        }
+        const response = await createCart({ items: requested }, user)
+        const wrapped = response as typeof response & {
+          message?: { quotation_id?: { name?: string } }
+        }
+        const created =
+          response.quotation_id?.name ?? wrapped.message?.quotation_id?.name
+        if (!created) throw err
+        if (user.customerId && discardedQuotesRef.current.has(created)) {
+          discardedQuotesRef.current.delete(created)
+          writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
+        }
+        setQuotationIdSynced(created)
+        const fresh = await fetchCartSnapshot(created, useFullCartRef.current)
+        if (fresh.cart?.items?.length) {
+          await applyCartCaches(fresh.cart, created)
+        }
+      }
+    },
+    [user, fetchCartSnapshot, applyCartCaches, setQuotationIdSynced]
+  )
+  reconcileReclaimedDraftRef.current = reconcileReclaimedDraft
 
   /**
    * Core add path (runs inside enqueue). Batches many SKUs into createCart /
@@ -687,7 +1382,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
             )
           }
           // Reclaim if ERP reused the soft-discarded open draft.
+          const reclaimedDiscarded =
+            discardedQuotesRef.current.has(quotationIdValue)
           adoptQuotationId(quotationIdValue)
+          if (reclaimedDiscarded) {
+            await reconcileReclaimedDraft(quotationIdValue, validatedItems)
+            return
+          }
 
           // Prefer quotation payload on create; otherwise fetch. If fetch is empty
           // (common race after create), keep optimistic lines under the real id.
@@ -801,6 +1502,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
               user
             )
           } catch (modifyErr) {
+            // Any other failure would leave a second open quotation behind.
+            if (!isQuotationGone(modifyErr)) throw modifyErr
             console.warn(
               "[Cart Context] modifyCart add failed; creating a new cart:",
               modifyErr
@@ -824,7 +1527,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
                 ? modifyErr
                 : new Error("Could not add item to cart.")
             }
+            const reclaimedDiscarded =
+              discardedQuotesRef.current.has(quotationIdValue)
             adoptQuotationId(quotationIdValue)
+            if (reclaimedDiscarded) {
+              await reconcileReclaimedDraft(quotationIdValue, validatedItems)
+              return
+            }
             const fromCreate = normalizeCart(
               wrapped.quotation ?? wrapped.message?.quotation ?? null
             )
@@ -913,6 +1622,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       applyCartCaches,
       fetchCartSnapshot,
       scheduleRevalidate,
+      reconcileReclaimedDraft,
     ]
   )
 
@@ -933,8 +1643,22 @@ export function CartProvider({ children }: { children: ReactNode }) {
     })
   }, [enqueue, executeAddItems])
 
+  const itemsAddedListenersRef = useRef(new Set<ItemsAddedListener>())
+
+  const subscribeToItemsAdded = useCallback((listener: ItemsAddedListener) => {
+    itemsAddedListenersRef.current.add(listener)
+    return () => {
+      itemsAddedListenersRef.current.delete(listener)
+    }
+  }, [])
+
+  const hasCartItem = useCallback(
+    (itemCode: string) => Boolean(findCartLineByItemCode(cartRef.current?.items, itemCode)),
+    []
+  )
+
   const addItems = useCallback(
-    async (items: CartItem[]) => {
+    async (items: CartItem[], options?: AddItemsOptions) => {
       if (!user) throw new Error("User not authenticated")
       if (!items.length) return
 
@@ -952,10 +1676,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
         }
       })
 
-      // Instant UI, then coalesce rapid taps into one API round-trip.
-      applyOptimisticAdds(validatedItems)
+      const itemCodes = validatedItems.map((item) => item.item_code)
+      const notifyAdded = () => {
+        if (options?.silent) return
+        itemsAddedListenersRef.current.forEach((listener) => listener(itemCodes))
+      }
 
-      return new Promise<void>((resolve, reject) => {
+      // Instant UI. While browsing, keep the change local and sync when cart opens.
+      applyOptimisticAdds(validatedItems)
+      if (!useFullCartRef.current) {
+        markCartDirty(itemCodes)
+        notifyAdded()
+        return
+      }
+
+      await new Promise<void>((resolve, reject) => {
         if (!pendingAddsRef.current) {
           pendingAddsRef.current = { items: [], waiters: [] }
         }
@@ -964,8 +1699,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
         if (coalesceTimerRef.current) clearTimeout(coalesceTimerRef.current)
         coalesceTimerRef.current = setTimeout(flushPendingAdds, 70)
       })
+      notifyAdded()
     },
-    [user, applyOptimisticAdds, flushPendingAdds]
+    [user, applyOptimisticAdds, flushPendingAdds, markCartDirty]
   )
 
   const addItem = useCallback(
@@ -977,12 +1713,47 @@ export function CartProvider({ children }: { children: ReactNode }) {
     async (itemId: string, updates: Partial<CartItem>) => {
       if (!user) throw new Error("User not authenticated")
 
+      // An unsaved line has no server id, so it can only be changed locally.
+      const unsaved = cartDirtyRef.current && itemId.startsWith("optimistic-")
+      if (!useFullCartRef.current || unsaved) {
+        const currentCart = cartRef.current
+        const line =
+          currentCart?.items?.find((item) => item.name === itemId) ||
+          currentCart?.items?.find(
+            (item) =>
+              normalizeItemCode(item.item_code) === normalizeItemCode(itemId)
+          )
+        if (!currentCart || !line) throw new Error("Cart not found")
+        const optimisticItems = currentCart.items.map((item) =>
+          item.name === line.name
+            ? {
+                ...item,
+                ...updates,
+                ...(updates.rate != null && updates.rate !== item.rate
+                  ? { client_rate: true }
+                  : {}),
+                amount: (updates.qty ?? item.qty) * (updates.rate ?? item.rate ?? 0),
+              }
+            : item
+        )
+        const optimisticCart = {
+          ...currentCart,
+          items: optimisticItems,
+          ...localCartTotals(optimisticItems),
+        }
+        cartRef.current = optimisticCart
+        markCartDirty([line.item_code])
+        await applyCartCaches(optimisticCart, currentCart.name)
+        return
+      }
+
       return enqueue(async () => {
         const currentQuotationId = quotationIdRef.current || cartRef.current?.name
         if (!currentQuotationId) throw new Error("Cart not found")
 
         try {
           const currentCart = cartRef.current
+          const before = currentCart?.items?.find((it) => it.name === itemId)
           if (currentCart?.items) {
             const optimisticItems = currentCart.items.map((it) =>
               it.name === itemId
@@ -1010,10 +1781,19 @@ export function CartProvider({ children }: { children: ReactNode }) {
             ])
           }
 
+          // The server prices a quantity change; a rate goes only with a reprice.
+          const serverUpdates = before
+            ? lineUpdateForSync(before, {
+                ...before,
+                ...updates,
+                client_rate: updates.rate != null,
+              })
+            : updates
+          if (!serverUpdates) return
           const response = await modifyCart(
             {
               quotation_id: currentQuotationId,
-              update_item: { item_id: itemId, ...updates },
+              update_item: { item_id: itemId, ...serverUpdates },
             },
             user
           )
@@ -1032,12 +1812,34 @@ export function CartProvider({ children }: { children: ReactNode }) {
       applyModifyResponseOrRevalidate,
       user,
       globalMutate,
+      markCartDirty,
+      applyCartCaches,
     ]
   )
 
   const removeItem = useCallback(
     async (itemId: string) => {
       if (!user) throw new Error("User not authenticated")
+
+      const unsaved = cartDirtyRef.current && itemId.startsWith("optimistic-")
+      if (!useFullCartRef.current || unsaved) {
+        const currentCart = cartRef.current
+        const line =
+          currentCart?.items?.find((item) => item.name === itemId) ||
+          currentCart?.items?.find(
+            (item) =>
+              normalizeItemCode(item.item_code) === normalizeItemCode(itemId)
+          )
+        if (!currentCart || !line) throw new Error("Cart not found")
+        const remaining = currentCart.items.filter((item) => item.name !== line.name)
+        const nextCart = remaining.length
+          ? { ...currentCart, items: remaining, ...localCartTotals(remaining) }
+          : null
+        cartRef.current = nextCart
+        markCartDirty([line.item_code])
+        await applyCartCaches(nextCart, nextCart?.name ?? currentCart.name)
+        return
+      }
 
       return enqueue(async () => {
         const currentQuotationId = quotationIdRef.current || cartRef.current?.name
@@ -1090,13 +1892,27 @@ export function CartProvider({ children }: { children: ReactNode }) {
           }
 
           if (removingLastLine) {
-            // Instant UI: ignore this draft locally. Do not delete it on the server —
-            // a background delete raced with Move to cart and caused “Quotation … not found”.
+            // Clear the UI first. Last-line delete often 417s, so the draft is
+            // also ignored locally if the server still holds that line.
             if (user.customerId) {
               discardedQuotesRef.current.add(currentQuotationId)
               writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
             }
             await clearEmptyQuotationState()
+            try {
+              await modifyCart(
+                {
+                  quotation_id: currentQuotationId,
+                  delete_item: { item_id: itemId },
+                },
+                user
+              )
+            } catch (err) {
+              console.warn(
+                "[Cart Context] Last-line delete failed; draft stays ignored:",
+                err
+              )
+            }
             return
           }
 
@@ -1115,6 +1931,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           console.error("Failed to remove item:", err)
+          if (isQuotationGone(err)) {
+            dropDeadQuotation()
+            return
+          }
           await restoreSnapshot()
           throw err instanceof Error
             ? err
@@ -1123,6 +1943,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       })
     },
     [
+      dropDeadQuotation,
       enqueue,
       revalidateAfterModify,
       applyModifyResponseOrRevalidate,
@@ -1131,14 +1952,71 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setQuotationIdSynced,
       user,
       globalMutate,
+      markCartDirty,
     ]
   )
+
+  const clearCartItems = useCallback(async () => {
+    if (!user) throw new Error("User not authenticated")
+
+    // Adds still waiting to be batched must not land after the clear.
+    if (coalesceTimerRef.current) clearTimeout(coalesceTimerRef.current)
+    coalesceTimerRef.current = null
+    pendingAddsRef.current?.waiters.forEach((w) => w.resolve())
+    pendingAddsRef.current = null
+
+    return enqueue(async () => {
+      const activeId = serverQuotationId(quotationIdRef.current || cartRef.current?.name)
+      let lines = [...(cartRef.current?.items || [])]
+      // With unsaved changes the screen can differ from what the server holds.
+      if (cartDirtyRef.current && activeId) {
+        try {
+          const res = (await getCart(activeId, user.customerId, user)) as GetCartResponse & {
+            message?: { cart?: GetCartResponse["cart"] }
+          }
+          const serverLines = (res?.message?.cart ?? res?.cart)?.items ?? []
+          const known = new Set(lines.map((line) => line.name))
+          lines = [...lines, ...serverLines.filter((line) => !known.has(line.name))]
+        } catch (err) {
+          console.warn("[Cart Context] Clear could not read the server cart:", err)
+        }
+      }
+      clearCartDirty()
+      const currentQuotationId = activeId
+      if (!currentQuotationId || !lines.length) {
+        await clearEmptyQuotationState()
+        return
+      }
+
+      // Hide the draft before any delete. A refetch between line deletes was
+      // putting the first removed SKU back, so Clear cart finished with 1 item.
+      if (user.customerId) {
+        discardedQuotesRef.current.add(currentQuotationId)
+        writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
+      }
+      await clearEmptyQuotationState()
+
+      const failed = await deleteCartLines(
+        lines
+          .map((line) => line.name)
+          .filter((id) => id && !String(id).startsWith("optimistic-")),
+        (id) =>
+          modifyCart({ quotation_id: currentQuotationId, delete_item: { item_id: id } }, user)
+      )
+      if (failed) {
+        throw new Error(
+          "The server did not remove every item, so some may come back. Please try again later."
+        )
+      }
+    })
+  }, [enqueue, clearEmptyQuotationState, clearCartDirty, user])
 
   const updateCart = useCallback(
     async (updates: Record<string, any>) => {
       if (!user) throw new Error("User not authenticated")
 
       return enqueue(async () => {
+        if (cartDirtyRef.current) await saveLocalCartRef.current()
         const currentQuotationId = quotationIdRef.current || cartRef.current?.name
         if (
           !currentQuotationId ||
@@ -1176,6 +2054,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (!user) throw new Error("User not authenticated")
 
       return enqueue(async () => {
+        if (cartDirtyRef.current) await saveLocalCartRef.current()
         const currentQuotationId = quotationIdRef.current || cartRef.current?.name
         if (!currentQuotationId) throw new Error("Cart not found")
 
@@ -1205,10 +2084,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   )
 
   const placeOrder = useCallback(
-    async (params: Omit<CreateSalesOrderFromCartParams, "quotation_id">) => {
+    async (
+      params: Omit<CreateSalesOrderFromCartParams, "quotation_id"> & { note?: string }
+    ) => {
       if (!user) throw new Error("User not authenticated")
 
       return enqueue(async () => {
+        if (cartDirtyRef.current) await saveLocalCartRef.current()
         const itemCount = cartRef.current?.items?.length ?? 0
         if (itemCount === 0) {
           throw new Error("Your cart is empty. Add items before placing an order.")
@@ -1239,11 +2121,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
             if (!created) {
               throw new Error("Could not create cart for this customer.")
             }
-            if (discardedQuotesRef.current.has(created) && user.customerId) {
+            const reclaimedDiscarded = discardedQuotesRef.current.has(created)
+            if (reclaimedDiscarded && user.customerId) {
               discardedQuotesRef.current.delete(created)
               writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
             }
             setQuotationIdSynced(created)
+            if (reclaimedDiscarded) {
+              await reconcileReclaimedDraft(created, lines)
+              return created
+            }
             const seeded = {
               ...(cartRef.current || ({} as GetFullCartResponse["cart"])),
               name: created,
@@ -1255,42 +2142,33 @@ export function CartProvider({ children }: { children: ReactNode }) {
           return qid
         }
 
-        const isMissingQuotation = (err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err ?? "")
-          return /not found|does not exist|invalid quotation/i.test(msg)
+        const savedNote = cartRef.current?.custom_quotation_detail_notes ?? ""
+        const { note, ...orderParams } = params
+        // Saved onto whichever quotation is ordered, including a rebuilt one.
+        const saveNote = async (id: string, previous: string) => {
+          if (note === undefined || note === previous) return
+          await modifyCart(
+            { quotation_id: id, update_parent: { custom_quotation_detail_notes: note } },
+            user
+          )
         }
 
         try {
-          let quotationIdValue = await resolveQuotationId()
+          const quotationIdValue = await resolveQuotationId()
           try {
+            await saveNote(quotationIdValue, savedNote)
             await createSalesOrderFromCart(
-              {
-                quotation_id: quotationIdValue,
-                latitude: params.latitude,
-                longitude: params.longitude,
-                delivery_date: params.delivery_date,
-                custom_order_source: params.custom_order_source,
-              },
+              { ...orderParams, quotation_id: quotationIdValue },
               user
             )
           } catch (firstErr) {
-            if (!isMissingQuotation(firstErr)) throw firstErr
-            // Stale/discarded draft — rebuild a fresh quotation from current lines.
-            if (user.customerId && quotationIdValue) {
-              discardedQuotesRef.current.add(quotationIdValue)
-              writeDiscardedQuotes(user.customerId, discardedQuotesRef.current)
-            }
-            setQuotationIdSynced(null)
-            quotationIdValue = await resolveQuotationId()
-            await createSalesOrderFromCart(
-              {
-                quotation_id: quotationIdValue,
-                latitude: params.latitude,
-                longitude: params.longitude,
-                delivery_date: params.delivery_date,
-                custom_order_source: params.custom_order_source,
-              },
-              user
+            if (!isQuotationGone(firstErr)) throw firstErr
+            // Rebuilding from the old lines could order an emptied cart, or order twice.
+            dropDeadQuotation()
+            const open = await fetchCartSnapshot(null, true)
+            await applyCartCaches(open.cart)
+            throw new Error(
+              "This cart was emptied or already ordered. Check your cart before ordering again."
             )
           }
 
@@ -1313,35 +2191,32 @@ export function CartProvider({ children }: { children: ReactNode }) {
       })
     },
     [
+      dropDeadQuotation, fetchCartSnapshot,
       enqueue,
       resetCartCaches,
       applyCartCaches,
       setQuotationIdSynced,
       globalMutate,
       user,
+      reconcileReclaimedDraft,
     ]
   )
 
   const clearCart = useCallback(() => {
+    clearCartDirty()
     void resetCartCaches()
-  }, [resetCartCaches])
+  }, [clearCartDirty, resetCartCaches])
 
   // Prefer SWR data; if a key-flip after createCart briefly returns null while
   // cartRef still has lines, keep showing those lines (Move to cart / empty cart).
   // Never surface a soft-discarded quotation (last-line remove).
-  // Save for later is disabled — do not strip SKUs from localStorage.
-  const rawCartForUi =
-    data?.cart?.items?.length
+  const rawCartForUi = cartDirtyRef.current
+    ? cartRef.current
+    : data?.cart?.items?.length
       ? data.cart
       : cartRef.current?.items?.length
         ? cartRef.current
         : data?.cart ?? null
-  // const cartForUi = stripSavedForLaterLines(
-  //   rawCartForUi?.name && discardedQuotesRef.current.has(rawCartForUi.name)
-  //     ? null
-  //     : rawCartForUi,
-  //   user?.customerId
-  // )
   const cartForUi =
     rawCartForUi?.name && discardedQuotesRef.current.has(rawCartForUi.name)
       ? null
@@ -1350,34 +2225,45 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const contextValue = useMemo(
     () => ({
       cart: cartForUi,
-      isLoading,
+      isLoading: isLoading || cartSyncing,
       isValidating,
       error: error as Error | null,
       setUseFullCart,
       addItem,
       addItems,
+      subscribeToItemsAdded,
+      hasCartItem,
       updateItem,
       removeItem,
+      clearCartItems,
       updateCart,
       refreshCart,
       submitQuotation,
       placeOrder,
       clearCart,
+      syncError,
+      retrySync: refreshCart,
     }),
     [
+      syncError,
       cartForUi,
       isLoading,
+      cartSyncing,
       isValidating,
       error,
       addItem,
       addItems,
+      subscribeToItemsAdded,
+      hasCartItem,
       updateItem,
       removeItem,
+      clearCartItems,
       updateCart,
       refreshCart,
       submitQuotation,
       placeOrder,
       clearCart,
+      setUseFullCart,
     ]
   )
 

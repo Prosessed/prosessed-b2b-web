@@ -1,8 +1,9 @@
 "use client"
 
 import type React from "react"
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { ArrowLeft, Check, Mail, ShieldCheck, UserRound } from "lucide-react"
 import {
   apiClient,
@@ -13,10 +14,12 @@ import type { CountryDialCode } from "@/lib/constants/countries"
 import { toE164, normalizeLocalMobileDigits } from "@/lib/utils/phone"
 import { cn } from "@/lib/utils"
 import { useBrandOptional } from "@/components/brand-provider"
+import { useAuth } from "@/lib/auth/context"
 import { LoginBox, LoginPrimaryButton } from "@/components/login/login-box"
 import { PhoneNumberField } from "@/components/login/phone-number-field"
 import { DEFAULT_COUNTRY } from "@/components/login/identifier-field"
 import { StoreAuthBackdrop } from "@/components/login/store-auth-backdrop"
+import { LoginTradeBackdrop } from "@/components/login/login-trade-backdrop"
 import {
   loginErrorClass,
   loginFieldClass,
@@ -50,6 +53,13 @@ const formatApiMessage = (msg: unknown): string => {
 export default function SignUpPage() {
   const brand = useBrandOptional()
   const isStoreAuth = Boolean(brand?.features.loginHighlights)
+  const router = useRouter()
+  const { isAuthenticated, isLoading: authLoading } = useAuth()
+
+  useEffect(() => {
+    if (authLoading || !isAuthenticated) return
+    router.replace("/")
+  }, [authLoading, isAuthenticated, router])
 
   const [contactPerson, setContactPerson] = useState("")
   const [email, setEmail] = useState("")
@@ -397,6 +407,8 @@ export default function SignUpPage() {
     </LoginBox>
   )
 
+  if (authLoading || isAuthenticated) return null
+
   if (isStoreAuth) {
     return (
       <StoreAuthBackdrop>
@@ -408,8 +420,11 @@ export default function SignUpPage() {
   }
 
   return (
-    <div className="flex min-h-[calc(100dvh-4rem)] items-center justify-center bg-[#F3F5F4] px-4 py-8 dark:bg-background">
-      {card}
+    <div className="relative flex min-h-[calc(100dvh-4.75rem)] flex-col overflow-x-hidden bg-[#f7f8f3] text-foreground dark:bg-background">
+      <LoginTradeBackdrop />
+      <main className="relative z-10 flex flex-1 items-center justify-center px-5 pt-12 pb-[140px]">
+        {card}
+      </main>
     </div>
   )
 }

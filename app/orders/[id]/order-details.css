@@ -13,8 +13,8 @@
   -webkit-font-smoothing: antialiased;
 }
 .dark .od {
-  --od-field: #0f1520;
-  --od-bg: var(--marketplace-bg, #0c111a);
+  --od-field: #111111;
+  --od-bg: var(--marketplace-bg, #000000);
 }
 .od *,
 .od *::before,
@@ -39,7 +39,7 @@
   background: #ffffff;
 }
 .dark .od-page-wrap {
-  background: var(--marketplace-bg, #0c111a);
+  background: var(--marketplace-bg, #000000);
 }
 
 .od.od-page {
@@ -338,6 +338,10 @@
   font-size: 14px;
   margin-top: 1px;
 }
+/* Server statuses the portal has no colour for. */
+.od .pkh[data-st] {
+  --sc: #6b7280;
+}
 .od .pkh[data-st="Reviewing"] {
   --sc: #ca8a04;
 }
@@ -465,6 +469,7 @@
   gap: 16px;
 }
 .od .li .th {
+  position: relative;
   width: 76px;
   height: 76px;
   flex: none;
@@ -493,10 +498,11 @@
   background: #fff;
   color: #9ca3af;
 }
-.od .li .th .ph svg {
-  width: 28px;
-  height: 28px;
-  opacity: 0.85;
+.od .li .th .ph svg,
+.od .li .th .ph img {
+  width: 68px;
+  height: 60px;
+  object-fit: contain;
 }
 .dark .od .li .th .ph {
   background: #fff;

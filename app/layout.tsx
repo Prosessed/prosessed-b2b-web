@@ -1,4 +1,5 @@
-import type React from "react"
+import { Suspense } from "react"
+import type { ReactNode } from "react"
 import type { Metadata } from "next"
 import { Analytics } from "@vercel/analytics/next"
 import { Toaster } from "sonner"
@@ -6,11 +7,14 @@ import { Navigation } from "@/components/navigation"
 import { Footer } from "@/components/footer"
 import { AuthProvider } from "@/lib/auth/context"
 import { CartProvider } from "@/lib/cart/context"
+import { SavedListsProvider } from "@/lib/wishlist/context"
 import { CartDrawerProvider } from "@/lib/cart/drawer-context"
 import { CartDrawer } from "@/components/cart-drawer"
 import { AuthGuard } from "@/components/auth-guard"
+import { FrozenAccountGate } from "@/components/frozen-account-gate"
 import { ThemeScript } from "@/components/theme-script"
 import { BrandProvider } from "@/components/brand-provider"
+import { SmoothScroll } from "@/components/smooth-scroll"
 import { getTenantFromRequest } from "@/lib/brand/resolve"
 import { buildTenantThemeCss } from "@/lib/brand/theme-css"
 import { ibmPlexSans } from "@/lib/fonts/ibm-plex-sans"
@@ -57,7 +61,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function RootLayout({
   children,
 }: Readonly<{
-  children: React.ReactNode
+  children: ReactNode
 }>) {
   const tenant = await getTenantFromRequest()
   // Store mirrors the default shell (no white-label chrome); only loginHighlights differ.
@@ -92,15 +96,22 @@ export default async function RootLayout({
           .filter(Boolean)
           .join(" ")}
       >
+        <SmoothScroll />
         <BrandProvider tenant={tenant}>
           <AuthProvider>
             <CartProvider>
               <CartDrawerProvider>
                 <AuthGuard>
-                  <Navigation />
-                  {children}
-                  <Footer />
-                  <CartDrawer />
+                  <FrozenAccountGate>
+                    <SavedListsProvider>
+                      <Suspense fallback={null}>
+                        <Navigation />
+                      </Suspense>
+                      {children}
+                      <Footer />
+                      <CartDrawer />
+                    </SavedListsProvider>
+                  </FrozenAccountGate>
                   <Toaster richColors position="top-center" />
                   <Analytics />
                 </AuthGuard>

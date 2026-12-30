@@ -16,7 +16,7 @@ const LOGIN_COMPANY_KEY = "login_company"
 
 export default function LoginOtpPage() {
   const router = useRouter()
-  const { login } = useAuth()
+  const { login, isAuthenticated, isLoading: authLoading } = useAuth()
   const [email, setEmail] = useState("")
   const [company, setCompany] = useState<Company | null>(null)
   const [otp, setOtp] = useState("")
@@ -27,6 +27,12 @@ export default function LoginOtpPage() {
   const [ready, setReady] = useState(false)
 
   useEffect(() => {
+    if (authLoading || !isAuthenticated) return
+    router.replace("/")
+  }, [authLoading, isAuthenticated, router])
+
+  useEffect(() => {
+    if (authLoading || isAuthenticated) return
     const storedEmail = sessionStorage.getItem(LOGIN_EMAIL_KEY)
     const storedCompany = sessionStorage.getItem(LOGIN_COMPANY_KEY)
     if (!storedEmail || !storedCompany) {
@@ -41,7 +47,7 @@ export default function LoginOtpPage() {
       return
     }
     setReady(true)
-  }, [router])
+  }, [authLoading, isAuthenticated, router])
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -64,14 +70,13 @@ export default function LoginOtpPage() {
       login(user)
       sessionStorage.removeItem(LOGIN_EMAIL_KEY)
       sessionStorage.removeItem(LOGIN_COMPANY_KEY)
-      router.push("/")
+      router.replace("/")
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message)
       } else {
         setError("Login failed. Please check the OTP and try again.")
       }
-    } finally {
       setIsLoading(false)
     }
   }

@@ -1,8 +1,8 @@
 "use client"
 
-import Image from "next/image"
 import { cn } from "@/lib/utils"
 import { useBrandOptional } from "@/components/brand-provider"
+import { TransparentLogo } from "@/components/transparent-logo"
 
 type TenantLogoProps = {
   className?: string
@@ -45,11 +45,10 @@ export const TenantLogo = ({
       }
       aria-label={productName}
     >
-      <Image
+      <TransparentLogo
         src={logoUrl}
         alt={productName}
-        fill
-        className="object-contain"
+        className="absolute inset-0"
         priority={priority}
       />
     </span>

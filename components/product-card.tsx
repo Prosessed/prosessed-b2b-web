@@ -9,7 +9,7 @@ import { useAuth } from "@/lib/auth/context"
 import { useCartContext } from "@/lib/cart/context"
 import { findCartLineByItemCode } from "@/lib/cart/utils"
 import { toPlainText } from "@/lib/utils/html"
-import { getDisplayImageUrl } from "@/lib/utils/image-url"
+import { getThumbnailImageUrl, NO_IMAGE_SRC } from "@/lib/utils/image-url"
 import { parseTags } from "@/lib/utils/tags"
 import { TagBadge } from "@/components/tag-badge"
 import { getPriceDisplay } from "@/lib/utils/pricing"
@@ -19,7 +19,9 @@ import Image from "next/image"
 import Link from "next/link"
 import { useCallback, useEffect, useState } from "react"
 import { toast } from "sonner"
+import { MAX_LINE_QTY } from "@/lib/cart/rules"
 import { useWarehousesByCustomerBranch } from "@/lib/api/hooks"
+import { WishlistButton } from "@/components/wishlist/wishlist-button"
 
 interface ProductCardProps {
   view?: "grid" | "list"
@@ -98,6 +100,7 @@ export function ProductCard({
       await updateItem(cartItem.name, { qty: quantity + 1 })
     } catch (error) {
       console.error("Failed to update item:", error)
+      toast.error(error instanceof Error ? error.message : "Could not update cart.")
     } finally {
       setIsMutating(false)
     }
@@ -114,6 +117,7 @@ export function ProductCard({
       }
     } catch (error) {
       console.error("Failed to update item:", error)
+      toast.error(error instanceof Error ? error.message : "Could not update cart.")
     } finally {
       setIsMutating(false)
     }
@@ -121,7 +125,7 @@ export function ProductCard({
 
   const applyQtyInput = useCallback(
     async (val: string) => {
-      const n = Math.max(0, Math.floor(parseFloat(val) || 0))
+      const n = Math.min(MAX_LINE_QTY, Math.max(0, Math.floor(parseFloat(val) || 0)))
       setInputVal(String(n))
       if (!user || n === 0) {
         if (cartItem) await removeItem(cartItem.name)
@@ -209,6 +213,12 @@ export function ProductCard({
           </div>
         )}
 
+        <WishlistButton
+          itemCode={id}
+          itemName={displayName}
+          className={discount && discount > 0 ? "top-10" : undefined}
+        />
+
         {/* Product Image Container - Fixed aspect ratio */}
         <Link href={`/products/${id}`} className={view === "grid" ? "block" : "block shrink-0"}>
           <div
@@ -218,12 +228,17 @@ export function ProductCard({
             ].join(" ")}
           >
             <Image
-              src={getDisplayImageUrl(image, getApiBaseUrl()) || "/placeholder.svg"}
+              src={getThumbnailImageUrl(image, getApiBaseUrl()) || NO_IMAGE_SRC}
               alt={displayName}
               fill
               sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, (max-width: 1280px) 25vw, 20vw"
               quality={90}
               className="object-contain p-2 sm:p-3"
+              onError={(event) => {
+                const img = event.currentTarget
+                if (img.src.includes("no-image.svg")) return
+                img.src = NO_IMAGE_SRC
+              }}
             />
           </div>
         </Link>

@@ -1,22 +1,20 @@
 import { formatDate, parseDisplayDate } from "@/lib/utils/date"
 import type { MyOrder, MyOrderStatus } from "./my-orders-types"
-import { STATUS_LABELS } from "./my-orders-types"
+import { STATUS_LIST, statusLabel } from "./my-orders-types"
 
 export const hasInvoiceStatus = (status: MyOrderStatus): boolean =>
   ["Invoiced", "Ready to Pick Up", "Delivered"].includes(status)
 
+/**
+ * Statuses are server driven: exact matches get the portal's name, anything else
+ * is shown as the server sent it. Returns "" when there is no status at all.
+ */
 export const mapWorkflowToMyOrderStatus = (workflow: string | null): MyOrderStatus => {
-  const s = String(workflow ?? "")
-    .trim()
-    .toLowerCase()
-  if (!s) return "Reviewing"
-  if (s.includes("cancel")) return "Reviewing"
-  if (s.includes("deliver") || s.includes("complete")) return "Delivered"
-  if (s.includes("pick") || (s.includes("ready") && !s.includes("review"))) return "Ready to Pick Up"
-  if (s.includes("invoice")) return "Invoiced"
-  if (s.includes("confirm") || s.includes("submit") || s.includes("approved")) return "Order Confirmed"
-  if (s.includes("review") || s.includes("draft") || s.includes("pending")) return "Reviewing"
-  return "Order Confirmed"
+  const raw = String(workflow ?? "").trim()
+  const key = raw.toLowerCase()
+  // ERPNext's own name for a fully delivered and billed order.
+  if (key === "completed") return "Delivered"
+  return STATUS_LIST.find((status) => status.toLowerCase() === key) ?? raw
 }
 
 export const formatOrderDateShort = (iso: string | null | undefined): string => {
@@ -62,11 +60,13 @@ const headlineFor = (
         title: "Ready to pick up",
         sub: "Your order is packed and ready for collection.",
       }
-    default:
+    case "Delivered":
       return {
         title: `Delivered ${fmt(deliv)}`,
         sub: "Your order has been delivered.",
       }
+    default:
+      return { title: status, sub: "" }
   }
 }
 
@@ -81,7 +81,7 @@ export const getOrderDetailsHeadline = (args: {
   headlineFor(args.status, args.deliveredOrExpectedDate, formatOrderDateBand)
 
 export const trackReached = (status: MyOrderStatus): number => {
-  const map: Record<MyOrderStatus, number> = {
+  const map: Partial<Record<string, number>> = {
     Reviewing: 1,
     "Order Confirmed": 2,
     Invoiced: 3,
@@ -91,4 +91,4 @@ export const trackReached = (status: MyOrderStatus): number => {
   return map[status] ?? 1
 }
 
-export const statusLabelForTrack = (status: MyOrderStatus): string => STATUS_LABELS[status]
+export const statusLabelForTrack = (status: MyOrderStatus): string => statusLabel(status)

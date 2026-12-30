@@ -11,6 +11,12 @@ type CartRetryOptions = {
 }
 
 /** Frappe often returns 417 when the cart APIs are hit too hard — retry briefly. */
+/** The server's answer for a quotation that was ordered or emptied. */
+export const isQuotationGone = (err: unknown): boolean =>
+  /quotation\b.*\b(not found|does not exist)|invalid quotation/i.test(
+    err instanceof Error ? err.message : String(err ?? "")
+  )
+
 const withCartRetry = async <T,>(
   fn: () => Promise<T>,
   options?: CartRetryOptions
@@ -26,6 +32,8 @@ const withCartRetry = async <T,>(
       return await fn()
     } catch (err) {
       lastError = err
+      // Retrying cannot bring a quotation back.
+      if (isQuotationGone(err)) throw err
       const status = err instanceof ApiError ? err.status : 0
       if (status !== 417 && status !== 429 && status !== 502 && status !== 503) {
         throw err
@@ -53,6 +61,8 @@ export interface CartItem {
   discount_percentage?: number
   discount_amount?: number
   custom_quotation_item_details?: string
+  /** Local only: the page recalculated the rate. Never sent to the server. */
+  client_rate?: boolean
 }
 
 /* =========================
@@ -245,6 +255,8 @@ export interface CreateSalesOrderFromCartParams {
   /** Expected format: YYYY-MM-DD */
   delivery_date: string
   custom_order_source?: "App" | string
+  /** Customer's purchase order number. */
+  po_no?: string
 }
 
 export interface CreateSalesOrderFromCartResponse {
@@ -300,9 +312,6 @@ export const assertCartApiOk = (
   return payload
 }
 
-/** Ask OrderIT/ERPNext to allow cart + SO for customers marked Is Frozen. */
-const IGNORE_FROZEN_CUSTOMER = { ignore_frozen_customer: 1 } as const
-
 /* =========================
    API FUNCTIONS
 ========================= */
@@ -322,7 +331,6 @@ export async function createCart(
           company: user.companyName,
           ...params,
           custom_order_source: "B2B Portal",
-          ...IGNORE_FROZEN_CUSTOMER,
         }),
       }
     )
@@ -405,10 +413,7 @@ export async function modifyCart(
         "/api/method/prosessed_orderit.orderit.modify_cart_v3",
         {
           method: "POST",
-          body: JSON.stringify({
-            ...body,
-            ...IGNORE_FROZEN_CUSTOMER,
-          }),
+          body: JSON.stringify(body),
         }
       ),
     retry
@@ -427,10 +432,7 @@ export async function submitCart(
     "/api/method/prosessed_orderit.orderit.submit_cart_quotation",
     {
       method: "POST",
-      body: JSON.stringify({
-        ...params,
-        ...IGNORE_FROZEN_CUSTOMER,
-      }),
+      body: JSON.stringify(params),
     }
   )
   assertCartApiOk(response, "Could not submit cart")
@@ -453,6 +455,9 @@ export async function createSalesOrderFromCart(
   if (params.custom_order_source) {
     body.custom_order_source = params.custom_order_source
   }
+  if (params.po_no?.trim()) {
+    body.po_no = params.po_no.trim()
+  }
   // Only send real coordinates — never invent placeholder locations.
   if (latitude && longitude) {
     body.latitude = latitude
@@ -463,10 +468,7 @@ export async function createSalesOrderFromCart(
     "/api/method/prosessed_orderit.orderit.create_sales_order_from_cart",
     {
       method: "POST",
-      body: JSON.stringify({
-        ...body,
-        ...IGNORE_FROZEN_CUSTOMER,
-      }),
+      body: JSON.stringify(body),
     }
   )
   assertCartApiOk(response, "Could not place order")

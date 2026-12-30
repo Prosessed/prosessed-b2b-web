@@ -16,7 +16,7 @@ export const StoreAuthBackdrop = ({ children, className }: StoreAuthBackdropProp
       ibmPlexSans.variable,
       ibmPlexSans.className,
       "relative min-h-[calc(100dvh-4rem)] overflow-x-clip bg-[#F6F8F6] text-[#1A2330]",
-      "dark:bg-[#0E1310] dark:text-[#F2F5F2]",
+      "dark:bg-black dark:text-[#F2F5F2]",
       "font-[family-name:var(--font-ibm-plex-sans),ui-sans-serif,system-ui,sans-serif]",
       className
     )}
@@ -33,7 +33,7 @@ export const StoreAuthBackdrop = ({ children, className }: StoreAuthBackdropProp
         className="absolute inset-0 hidden dark:block"
         style={{
           background:
-            "radial-gradient(900px 520px at 8% 10%, rgba(46,139,58,.16), transparent 60%), radial-gradient(700px 480px at 95% 90%, rgba(46,139,58,.12), transparent 60%), #0E1310",
+            "radial-gradient(900px 520px at 8% 10%, rgba(46,139,58,.16), transparent 60%), radial-gradient(700px 480px at 95% 90%, rgba(46,139,58,.12), transparent 60%), #000000",
         }}
       />
       <div

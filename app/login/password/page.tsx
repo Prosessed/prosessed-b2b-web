@@ -22,7 +22,7 @@ export default function PasswordPage() {
 
   return (
     <div className="flex h-[calc(100dvh-4rem)] items-center justify-center bg-background">
-      <Loader2 className="h-8 w-8 animate-spin text-[#075A0E]" aria-hidden />
+      <Loader2 className="h-8 w-8 animate-spin text-[#075A0E] dark:text-[#7DDA8A]" aria-hidden />
       <span className="sr-only">Redirecting to sign in</span>
     </div>
   )
